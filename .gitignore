@@ -2,5 +2,9 @@
 *.o
 /scheduler.log
 /scheduler.perf
+/memory.log
+/bonus.log
+/bonus.perf
+/memory_stats.csv
 /processes.txt
 /resources.txt

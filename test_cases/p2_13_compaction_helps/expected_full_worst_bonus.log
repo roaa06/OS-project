@@ -1,0 +1,3 @@
+At time 10 moved 200 bytes of process 2 from 200 to 399 to 0 to 199
+At time 10 moved 200 bytes of process 4 from 600 to 799 to 200 to 399
+At time 10 moved 224 bytes of process 5 from 800 to 1023 to 400 to 623

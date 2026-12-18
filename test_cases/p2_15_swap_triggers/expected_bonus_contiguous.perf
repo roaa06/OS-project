@@ -1,0 +1,13 @@
+Swaps = 1
+Bytes swapped = 256
+Avg external frag = 0.00
+Failed allocations = 1
+Queued processes = 1
+Avg mem wait (all) = 0.80
+Avg mem wait (queued) = 4.00
+Max mem wait = 4
+Max wait queue length = 1
+CPU utilization = 50%
+Avg WTA = 7.57
+Avg Waiting = 33
+Std WTA = 0.81

@@ -1,0 +1,15 @@
+Compaction mode = window
+Compactions = 0
+Blocks moved = 0
+Bytes moved = 0
+Avg external frag = 66.73
+Failed allocations = 1
+Queued processes = 1
+Avg mem wait (all) = 1.57
+Avg mem wait (queued) = 11.00
+Max mem wait = 11
+Max wait queue length = 1
+CPU utilization = 66%
+Avg WTA = 5.86
+Avg Waiting = 15
+Std WTA = 2.98

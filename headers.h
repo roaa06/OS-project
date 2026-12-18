@@ -22,6 +22,24 @@
 #define MAX_RESOURCES_PER_PROCESS 10
 #define MAX_RESOURCE_NAME_LEN 32
 #define MAX_PROCESSES 1000
+#define MEMORY_SIZE 1024
+#define MAX_MEM_REQUEST 256
+
+typedef enum
+{
+    MEM_WORST_FIT = 1,
+    MEM_NEXT_FIT = 2,
+    MEM_BUDDY = 3,
+    MEM_BEST_FIT = 4
+} MemoryPolicy;
+
+typedef enum
+{
+    BONUS_NONE = 0,
+    BONUS_COMPACT = 1,      /* Window compaction (optimized default) */
+    BONUS_SWAP = 2,
+    BONUS_COMPACT_FULL = 3  /* Full compaction (baseline) */
+} BonusMode;
 
 typedef enum
 {
@@ -37,7 +55,9 @@ typedef enum
     STATE_RUNNING,
     STATE_BLOCKED,
     STATE_STOPPED,
-    STATE_FINISHED
+    STATE_FINISHED,
+    STATE_WAITING_MEMORY,
+    STATE_SWAPPED_OUT
 } ProcessState;
 
 typedef struct
@@ -53,6 +73,7 @@ typedef struct
     int arrival_time;
     int runtime;
     int priority;
+    int memsize;
     int resource_count;
     ResourceReq resources[MAX_RESOURCES_PER_PROCESS];
 } ProcessData;
@@ -84,6 +105,12 @@ typedef struct
     int current_resource_idx;
     bool holds_resource;
     char held_resource_id[MAX_RESOURCE_NAME_LEN];
+
+    /* Phase 2 memory management fields (used by RR only) */
+    int mem_start;
+    int mem_block_size;
+    void *mem_segment;
+    bool swapped_out;
 } PCB;
 
 static int *shmaddr = NULL;
