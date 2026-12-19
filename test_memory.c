@@ -1,9 +1,3 @@
-/*
- * Standalone allocator test driver (no clock, no IPC).
- * Builds with:
- *   gcc test_memory.c memory.c mem_contiguous.c mem_buddy.c mem_bonus.c mem_swap.c -o test_memory.out
- */
-
 #include "memory.h"
 #include <assert.h>
 
@@ -15,7 +9,7 @@ static PCB makePCB(int id, int memsize)
     p.data.memsize = memsize;
     p.mem_start = -1;
     p.mem_block_size = 0;
-    p.mem_segment = NULL;
+    p.mem_entry_time = -1;
     return p;
 }
 
@@ -27,7 +21,7 @@ static void checkContigHolesAndTies(void)
 
     for (int i = 0; i < 3; i++)
     {
-        memInit(policies[i], BONUS_NONE, NULL);
+        memInit(policies[i], BONUS_NONE, NULL, NULL);
         PCB p1 = makePCB(1, 150), p2 = makePCB(2, 100), p3 = makePCB(3, 100);
         PCB p4 = makePCB(4, 200), p5 = makePCB(5, 250), p6 = makePCB(6, 224);
         assert(memAllocate(&p1, 1) && memAllocate(&p2, 1) && memAllocate(&p3, 1));
@@ -49,11 +43,11 @@ static void checkContigHolesAndTies(void)
         memDestroy();
     }
 
-    /* Equal-size tie-break -> lowest address */
+    // Equal-size tie-break goes to lowest address
     int tie_policies[2] = { MEM_BEST_FIT, MEM_WORST_FIT };
     for (int i = 0; i < 2; i++)
     {
-        memInit(tie_policies[i], BONUS_NONE, NULL);
+        memInit(tie_policies[i], BONUS_NONE, NULL, NULL);
         PCB a = makePCB(1, 200), b = makePCB(2, 200), c = makePCB(3, 200);
         PCB d = makePCB(4, 200), e = makePCB(5, 224);
         assert(memAllocate(&a, 1) && memAllocate(&b, 1) && memAllocate(&c, 1));
@@ -69,7 +63,7 @@ static void checkContigHolesAndTies(void)
 
 static void checkBuddyRules(void)
 {
-    memInit(MEM_BUDDY, BONUS_NONE, NULL);
+    memInit(MEM_BUDDY, BONUS_NONE, NULL, NULL);
     PCB a = makePCB(1, 200), b = makePCB(2, 170);
     assert(memAllocate(&a, 1) && a.mem_start == 0 && a.mem_block_size == 256);
     assert(memAllocate(&b, 3) && b.mem_start == 256 && b.mem_block_size == 256);
@@ -78,7 +72,7 @@ static void checkBuddyRules(void)
     memFree(&b, 11);
     assert(memIsAllFree());
 
-    /* Sizes 1, 64, 129, 256 */
+    // Sizes 1, 64, 129, 256
     PCB s1 = makePCB(1, 1), s2 = makePCB(2, 64), s3 = makePCB(3, 129), s4 = makePCB(4, 256);
     assert(memAllocate(&s1, 1) && s1.mem_start == 0 && s1.mem_block_size == 1);
     assert(memAllocate(&s2, 1) && s2.mem_start == 64 && s2.mem_block_size == 64);
@@ -91,7 +85,7 @@ static void checkBuddyRules(void)
     memFree(&s4, 2);
     assert(memIsAllFree());
 
-    /* Non-buddy adjacent blocks stay apart */
+    // Non-buddy adjacent blocks stay apart
     PCB q1 = makePCB(1, 256), q2 = makePCB(2, 256), q3 = makePCB(3, 256), q4 = makePCB(4, 256);
     assert(memAllocate(&q1, 1) && memAllocate(&q2, 1) && memAllocate(&q3, 1) && memAllocate(&q4, 1));
     memFree(&q2, 2);
@@ -103,11 +97,11 @@ static void checkBuddyRules(void)
 
 static void checkCompactionAndSwap(void)
 {
-    /* Window (200 B) vs Full (624 B) compaction */
+    // Window (200 B) vs Full (624 B) compaction
     for (int mode = 0; mode < 2; mode++)
     {
         int bmode = (mode == 0) ? BONUS_COMPACT : BONUS_COMPACT_FULL;
-        memInit(MEM_WORST_FIT, bmode, NULL);
+        memInit(MEM_WORST_FIT, bmode, NULL, NULL);
         PCB p1 = makePCB(1, 200), p2 = makePCB(2, 200), p3 = makePCB(3, 200);
         PCB p4 = makePCB(4, 200), p5 = makePCB(5, 224), p6 = makePCB(6, 250);
         assert(memAllocate(&p1, 1) && memAllocate(&p2, 1) && memAllocate(&p3, 1));
@@ -121,19 +115,18 @@ static void checkCompactionAndSwap(void)
         assert(comp == 1 && bytes == (mode == 0 ? 200 : 624));
         assert(blk == (mode == 0 ? 1 : 3) && full == (mode == 1));
         memDestroy();
-        remove("bonus.log");
     }
 
-    /* Swapping anti-thrashing guard and pair selection */
-    memInit(MEM_BUDDY, BONUS_SWAP, NULL);
+    // Swapping anti-thrashing guard
+    memInit(MEM_BUDDY, BONUS_SWAP, NULL, NULL);
     PCB b1 = makePCB(1, 256), b2 = makePCB(2, 256), b3 = makePCB(3, 256), b4 = makePCB(4, 256);
+    b1.mem_entry_time = b2.mem_entry_time = b3.mem_entry_time = b4.mem_entry_time = 1;
     assert(memAllocate(&b1, 1) && memAllocate(&b2, 1) && memAllocate(&b3, 1) && memAllocate(&b4, 1));
     PCB waiter = makePCB(5, 256);
     PCB *cands[4] = { &b4, &b3, &b2, &b1 };
-    int entries[4] = { 1, 1, 1, 1 };
-    int out[2];
-    assert(memSelectSwapVictims(&waiter, cands, entries, 4, 4, out, 2) == 0);
-    assert(memSelectSwapVictims(&waiter, cands, entries, 4, 6, out, 2) == 1 && out[0] == 0);
+    PCB *chosen[2] = { NULL, NULL };
+    assert(memPickSwapVictims(waiter.data.memsize, cands, 4, 4, chosen) == 0);
+    assert(memPickSwapVictims(waiter.data.memsize, cands, 4, 6, chosen) == 1 && chosen[0] == &b4);
     memDestroy();
     printf("[PASS] Compaction (window 200 B vs full 624 B) & swapping guard\n");
 }

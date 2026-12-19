@@ -1,39 +1,11 @@
-#include "memory_internal.h"
+#include "memory.h"
 
 static int active_policy = MEM_WORST_FIT;
 static int active_bonus = BONUS_NONE;
 static FILE *mem_log_file = NULL;
 
-static void writeMemoryLogAlloc(int now, const PCB *p)
+static bool allocateBlock(PCB *p)
 {
-    if (mem_log_file == NULL || p == NULL)
-    {
-        return;
-    }
-    fprintf(mem_log_file, "At time %d allocated %d bytes for process %d from %d to %d\n",
-            now, p->data.memsize, p->data.id,
-            p->mem_start, p->mem_start + p->mem_block_size - 1);
-    fflush(mem_log_file);
-}
-
-static void writeMemoryLogFree(int now, const PCB *p)
-{
-    if (mem_log_file == NULL || p == NULL)
-    {
-        return;
-    }
-    fprintf(mem_log_file, "At time %d freed %d bytes from process %d from %d to %d\n",
-            now, p->data.memsize, p->data.id,
-            p->mem_start, p->mem_start + p->mem_block_size - 1);
-    fflush(mem_log_file);
-}
-
-static bool allocateNoLog(PCB *p)
-{
-    if (p == NULL)
-    {
-        return false;
-    }
     if (active_policy == MEM_BUDDY)
     {
         return buddyAllocate(p);
@@ -41,9 +13,9 @@ static bool allocateNoLog(PCB *p)
     return contigAllocate(active_policy, p);
 }
 
-static void freeNoLog(PCB *p)
+static void freeBlock(PCB *p)
 {
-    if (p == NULL || p->mem_start == -1)
+    if (p->mem_start == -1)
     {
         return;
     }
@@ -57,12 +29,7 @@ static void freeNoLog(PCB *p)
     }
 }
 
-static bool isCompactionMode(int bonus_mode)
-{
-    return bonus_mode == BONUS_COMPACT || bonus_mode == BONUS_COMPACT_FULL;
-}
-
-static const char *getPolicyName(int policy)
+static const char *policyName(int policy)
 {
     switch (policy)
     {
@@ -79,7 +46,7 @@ static const char *getPolicyName(int policy)
     }
 }
 
-void memInit(int policy, int bonus_mode, FILE *memory_log)
+void memInit(int policy, int bonus_mode, FILE *memory_log, FILE *bonus_log)
 {
     active_policy = policy;
     active_bonus = bonus_mode;
@@ -94,55 +61,60 @@ void memInit(int policy, int bonus_mode, FILE *memory_log)
         contigInit();
     }
 
-    if (isCompactionMode(bonus_mode))
+    if (bonus_mode == BONUS_COMPACT || bonus_mode == BONUS_COMPACT_FULL)
     {
-        if (policy == MEM_BUDDY)
-        {
-            fprintf(stderr, "Error: compaction is not supported with Buddy allocation.\n");
-            active_bonus = BONUS_NONE;
-        }
-        else
-        {
-            bonusCompactInit(bonus_mode == BONUS_COMPACT_FULL);
-        }
+        bonusCompactInit(bonus_mode == BONUS_COMPACT_FULL, bonus_log);
     }
 }
 
 bool memAllocate(PCB *p, int now)
 {
-    if (p == NULL)
-    {
-        return false;
-    }
+    bool ok = allocateBlock(p);
 
-    bool ok = allocateNoLog(p);
-
-    /* Lazy compaction trigger: only when allocation failed due to external fragmentation */
-    if (!ok && isCompactionMode(active_bonus) && active_policy != MEM_BUDDY &&
+    // Trigger compaction only when there is enough total free space to satisfy the request
+    if (!ok && (active_bonus == BONUS_COMPACT || active_bonus == BONUS_COMPACT_FULL) &&
         contigTotalFree() >= p->data.memsize)
     {
         if (bonusCompact(p->data.memsize, now))
         {
-            ok = allocateNoLog(p);
+            ok = allocateBlock(p);
         }
     }
 
-    if (ok)
+    if (ok && mem_log_file != NULL)
     {
-        writeMemoryLogAlloc(now, p);
+        fprintf(mem_log_file, "At time %d allocated %d bytes for process %d from %d to %d\n",
+                now, p->data.memsize, p->data.id,
+                p->mem_start, p->mem_start + p->mem_block_size - 1);
+        fflush(mem_log_file);
     }
     return ok;
 }
 
 void memFree(PCB *p, int now)
 {
-    if (p == NULL || p->mem_start == -1)
+    if (p->mem_start == -1)
     {
         return;
     }
-    /* Log the process's allocated range before merging with adjacent holes/buddies */
-    writeMemoryLogFree(now, p);
-    freeNoLog(p);
+    if (mem_log_file != NULL)
+    {
+        fprintf(mem_log_file, "At time %d freed %d bytes from process %d from %d to %d\n",
+                now, p->data.memsize, p->data.id,
+                p->mem_start, p->mem_start + p->mem_block_size - 1);
+        fflush(mem_log_file);
+    }
+    freeBlock(p);
+}
+
+bool memSwapInAllocate(PCB *p)
+{
+    return allocateBlock(p);
+}
+
+void memSwapOutFree(PCB *p)
+{
+    freeBlock(p);
 }
 
 int memTotalFree(void)
@@ -169,7 +141,6 @@ int memInternalFrag(void)
     {
         return buddyInternalFrag();
     }
-    /* Contiguous policies allocate exact memsize bytes, so internal fragmentation is 0 */
     return 0;
 }
 
@@ -200,7 +171,7 @@ void memWriteStats(FILE *f, int now, int in_memory, int waiting)
     }
     fprintf(f, "%d,%s,%d,%d,%d,%d,%d,%d\n",
             now,
-            getPolicyName(active_policy),
+            policyName(active_policy),
             memTotalFree(),
             memLargestFree(),
             memInternalFrag(),
@@ -215,12 +186,13 @@ void memGetCompactionStats(int *compactions, int *blocks_moved, int *bytes_moved
     bonusCompactGetStats(compactions, blocks_moved, bytes_moved, is_full);
 }
 
+int memPickSwapVictims(int req_size, PCB *candidates[], int count, int now, PCB *chosen[])
+{
+    return bonusPickSwapVictims(active_policy, req_size, candidates, count, now, chosen);
+}
+
 void memDestroy(void)
 {
-    if (isCompactionMode(active_bonus))
-    {
-        bonusCompactDestroy();
-    }
     if (active_policy == MEM_BUDDY)
     {
         buddyDestroy();
@@ -231,33 +203,4 @@ void memDestroy(void)
     }
     mem_log_file = NULL;
     active_bonus = BONUS_NONE;
-}
-
-bool memCanFitAfterSwap(PCB *const *victims, int victim_count, int req_memsize)
-{
-    return swapCanFitAfterSwap(active_policy, victims, victim_count, req_memsize);
-}
-
-int memSelectSwapVictims(const PCB *target,
-                         PCB *const *candidates,
-                         const int *last_mem_entry_times,
-                         int candidate_count,
-                         int now,
-                         int *out_indices,
-                         int max_out)
-{
-    return swapSelectVictims(active_policy, target, candidates, last_mem_entry_times,
-                             candidate_count, now, out_indices, max_out);
-}
-
-bool memSwapInAllocate(PCB *p, int now)
-{
-    (void)now;
-    return allocateNoLog(p);
-}
-
-void memSwapOutFree(PCB *p, int now)
-{
-    (void)now;
-    freeNoLog(p);
 }

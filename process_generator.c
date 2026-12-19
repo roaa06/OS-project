@@ -59,7 +59,6 @@ int readProcesses(const char *filename, ProcessData processes[])
                 fprintf(stderr, "Warning: Maximum processes (%d) reached in readProcesses\n", MAX_PROCESSES);
                 break;
             }
-            memset(&processes[count], 0, sizeof(ProcessData));
             processes[count].id = id;
             processes[count].arrival_time = arrival;
             processes[count].runtime = runtime;
@@ -167,37 +166,34 @@ int main(int argc, char *argv[])
     int context_switch_time = 1;
     int mem_policy = MEM_WORST_FIT;
 
-    /* Parse optional trailing words (after processes.txt and resources.txt) */
-    bool saw_compact = false;
-    bool saw_compact_full = false;
-    bool saw_swap = false;
-    const char *extra_args[32];
+    // Optional bonus/stats flags can follow the file names
+    bool use_compact = false;
+    bool use_compact_full = false;
+    bool use_swap = false;
+    const char *extra_args[16];
     int extra_count = 0;
 
     for (int i = 3; i < argc; i++)
     {
         if (strcmp(argv[i], "compact") == 0)
         {
-            saw_compact = true;
+            use_compact = true;
         }
         else if (strcmp(argv[i], "compact_full") == 0)
         {
-            saw_compact_full = true;
+            use_compact_full = true;
         }
         else if (strcmp(argv[i], "swap") == 0)
         {
-            saw_swap = true;
+            use_swap = true;
         }
-        else if (strcmp(argv[i], "stats") == 0)
+        else if (strcmp(argv[i], "stats") != 0)
         {
-            /* Valid optional word */
-        }
-        else
-        {
-            fprintf(stderr, "Error: unknown optional argument '%s' (expected compact, compact_full, swap, or stats).\n", argv[i]);
+            fprintf(stderr, "Error: unknown option '%s' (expected compact, compact_full, swap, or stats).\n", argv[i]);
             return 1;
         }
-        if (extra_count < 32)
+
+        if (extra_count < 16)
         {
             extra_args[extra_count++] = argv[i];
         }
@@ -238,7 +234,6 @@ int main(int argc, char *argv[])
             printf("Invalid context switch time. Defaulting to 1.\n");
         }
 
-        /* Phase 2: ask for memory policy AFTER quantum and context-switch time */
         printf("Enter Memory Policy (1=Worst Fit, 2=Next Fit, 3=Buddy, 4=Best Fit): ");
         if (scanf("%d", &mem_policy) != 1 || mem_policy < MEM_WORST_FIT || mem_policy > MEM_BEST_FIT)
         {
@@ -246,36 +241,19 @@ int main(int argc, char *argv[])
             printf("Invalid memory policy. Defaulting to 1 (Worst Fit).\n");
         }
 
-        /* Validate memsize field before creating IPC resources */
-        for (int i = 0; i < total_processes; i++)
-        {
-            if (processes[i].memsize < 1 || processes[i].memsize > MEMORY_SIZE)
-            {
-                fprintf(stderr, "Error: process %d has invalid memsize %d for Round Robin (expected 1..%d; spec max is %d).\n",
-                        processes[i].id, processes[i].memsize, MEMORY_SIZE, MAX_MEM_REQUEST);
-                return 1;
-            }
-            if (processes[i].memsize > MAX_MEM_REQUEST)
-            {
-                fprintf(stderr, "Warning: process %d requested %d bytes (spec max is %d).\n",
-                        processes[i].id, processes[i].memsize, MAX_MEM_REQUEST);
-            }
-        }
-
-        /* Validate optional bonus arguments before creating any process or IPC */
-        if (saw_compact && saw_compact_full)
+        if (use_compact && use_compact_full)
         {
             fprintf(stderr, "Error: 'compact' and 'compact_full' cannot be used together.\n");
             return 1;
         }
-        if ((saw_compact || saw_compact_full) && saw_swap)
+        if ((use_compact || use_compact_full) && use_swap)
         {
-            fprintf(stderr, "Error: compaction and 'swap' cannot be used together in the same simulation run.\n");
+            fprintf(stderr, "Error: compaction and swapping cannot run together.\n");
             return 1;
         }
-        if ((saw_compact || saw_compact_full) && mem_policy == MEM_BUDDY)
+        if ((use_compact || use_compact_full) && mem_policy == MEM_BUDDY)
         {
-            fprintf(stderr, "Error: compaction is not supported with Buddy memory allocation.\n");
+            fprintf(stderr, "Error: compaction is not supported with Buddy allocation.\n");
             return 1;
         }
     }
@@ -284,7 +262,7 @@ int main(int argc, char *argv[])
         context_switch_time = 1;
         for (int i = 0; i < extra_count; i++)
         {
-            fprintf(stderr, "Warning: optional argument '%s' is ignored for SJF/HPF algorithms.\n", extra_args[i]);
+            fprintf(stderr, "Warning: option '%s' is ignored for non-RR algorithms.\n", extra_args[i]);
         }
         extra_count = 0;
     }
@@ -328,7 +306,7 @@ int main(int argc, char *argv[])
         sprintf(cs_str, "%d", context_switch_time);
         sprintf(policy_str, "%d", mem_policy);
 
-        char *sched_argv[40];
+        char *sched_argv[24];
         int k = 0;
         sched_argv[k++] = "./scheduler.out";
         sched_argv[k++] = algo_str;
@@ -338,7 +316,7 @@ int main(int argc, char *argv[])
         if (chosen_algo == ALGO_RR)
         {
             sched_argv[k++] = policy_str;
-            for (int i = 0; i < extra_count && k < 39; i++)
+            for (int i = 0; i < extra_count && k < 23; i++)
             {
                 sched_argv[k++] = (char *)extra_args[i];
             }

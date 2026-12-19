@@ -1,15 +1,4 @@
-#include "memory_internal.h"
-
-/*
- * Address-ordered doubly linked segment list covering [0, MEMORY_SIZE - 1].
- * Used by Best Fit, Worst Fit, and Next Fit.
- *
- * Invariants:
- *   - Segments partition [0, MEMORY_SIZE - 1] with no gaps and no overlaps.
- *   - Adjacent free holes are always merged (maximal holes).
- *   - next_search_start is an integer offset in [0, MEMORY_SIZE - 1] (never a
- *     dangling pointer), updated only on successful Next Fit allocations.
- */
+#include "memory.h"
 
 static MemSegment *seg_head = NULL;
 static int next_search_start = 0;
@@ -19,17 +8,11 @@ void contigInit(void)
     contigDestroy();
 
     MemSegment *initial = (MemSegment *)malloc(sizeof(MemSegment));
-    if (initial == NULL)
-    {
-        fprintf(stderr, "Fatal Error: failed to allocate initial memory segment.\n");
-        return;
-    }
-
     initial->start = 0;
     initial->size = MEMORY_SIZE;
     initial->is_free = true;
-    initial->owner_id = -1;
-    initial->owner_pcb = NULL;
+    initial->pid = -1;
+    initial->owner = NULL;
     initial->prev = NULL;
     initial->next = NULL;
 
@@ -44,7 +27,6 @@ static MemSegment *findBestFit(int req_size)
     {
         if (curr->is_free && curr->size >= req_size)
         {
-            /* Strict '<' keeps the lowest-address hole on equal-size ties */
             if (best == NULL || curr->size < best->size)
             {
                 best = curr;
@@ -61,7 +43,6 @@ static MemSegment *findWorstFit(int req_size)
     {
         if (curr->is_free && curr->size >= req_size)
         {
-            /* Strict '>' keeps the lowest-address hole on equal-size ties */
             if (best == NULL || curr->size > best->size)
             {
                 best = curr;
@@ -73,7 +54,7 @@ static MemSegment *findWorstFit(int req_size)
 
 static MemSegment *findNextFit(int req_size)
 {
-    /* Pass 1: examine only holes whose start address is >= next_search_start */
+    // Pass 1: check holes starting at or after next_search_start
     for (MemSegment *curr = seg_head; curr != NULL; curr = curr->next)
     {
         if (curr->is_free && curr->start >= next_search_start && curr->size >= req_size)
@@ -82,7 +63,7 @@ static MemSegment *findNextFit(int req_size)
         }
     }
 
-    /* Pass 2 (wrap-around): examine holes starting < next_search_start using full size */
+    // Pass 2: wrap around to address 0 and check holes before next_search_start
     for (MemSegment *curr = seg_head; curr != NULL && curr->start < next_search_start; curr = curr->next)
     {
         if (curr->is_free && curr->size >= req_size)
@@ -94,30 +75,24 @@ static MemSegment *findNextFit(int req_size)
     return NULL;
 }
 
-static MemSegment *findHole(int policy, int req_size)
-{
-    switch (policy)
-    {
-    case MEM_BEST_FIT:
-        return findBestFit(req_size);
-    case MEM_WORST_FIT:
-        return findWorstFit(req_size);
-    case MEM_NEXT_FIT:
-        return findNextFit(req_size);
-    default:
-        return NULL;
-    }
-}
-
 bool contigAllocate(int policy, PCB *p)
 {
-    if (p == NULL || p->data.memsize < 1 || p->data.memsize > MEMORY_SIZE)
+    int req = p->data.memsize;
+    MemSegment *hole = NULL;
+
+    if (policy == MEM_BEST_FIT)
     {
-        return false;
+        hole = findBestFit(req);
+    }
+    else if (policy == MEM_WORST_FIT)
+    {
+        hole = findWorstFit(req);
+    }
+    else if (policy == MEM_NEXT_FIT)
+    {
+        hole = findNextFit(req);
     }
 
-    int req = p->data.memsize;
-    MemSegment *hole = findHole(policy, req);
     if (hole == NULL)
     {
         return false;
@@ -125,35 +100,29 @@ bool contigAllocate(int policy, PCB *p)
 
     if (hole->size > req)
     {
-        MemSegment *remainder = (MemSegment *)malloc(sizeof(MemSegment));
-        if (remainder == NULL)
-        {
-            fprintf(stderr, "Error: failed to allocate split segment node.\n");
-            return false;
-        }
-        remainder->start = hole->start + req;
-        remainder->size = hole->size - req;
-        remainder->is_free = true;
-        remainder->owner_id = -1;
-        remainder->owner_pcb = NULL;
-        remainder->prev = hole;
-        remainder->next = hole->next;
+        MemSegment *rest = (MemSegment *)malloc(sizeof(MemSegment));
+        rest->start = hole->start + req;
+        rest->size = hole->size - req;
+        rest->is_free = true;
+        rest->pid = -1;
+        rest->owner = NULL;
+        rest->prev = hole;
+        rest->next = hole->next;
 
         if (hole->next != NULL)
         {
-            hole->next->prev = remainder;
+            hole->next->prev = rest;
         }
-        hole->next = remainder;
+        hole->next = rest;
         hole->size = req;
     }
 
     hole->is_free = false;
-    hole->owner_id = p->data.id;
-    hole->owner_pcb = p;
+    hole->pid = p->data.id;
+    hole->owner = p;
 
     p->mem_start = hole->start;
     p->mem_block_size = req;
-    p->mem_segment = hole;
 
     if (policy == MEM_NEXT_FIT)
     {
@@ -167,9 +136,7 @@ bool contigAllocate(int policy, PCB *p)
     return true;
 }
 
-/* Shared merge helper used by both contigFree and compaction (mem_bonus.c).
- * Merges `hole` with adjacent free `next` and `prev` segments so holes stay maximal.
- * Returns the surviving merged free segment. */
+// Merges a hole with free adjacent neighbors so holes always stay maximal
 MemSegment *contigMergeHole(MemSegment *hole)
 {
     if (hole == NULL || !hole->is_free)
@@ -207,28 +174,20 @@ MemSegment *contigMergeHole(MemSegment *hole)
 
 void contigFree(PCB *p)
 {
-    if (p == NULL || p->mem_segment == NULL)
+    for (MemSegment *curr = seg_head; curr != NULL; curr = curr->next)
     {
-        return;
+        if (!curr->is_free && curr->pid == p->data.id)
+        {
+            curr->is_free = true;
+            curr->pid = -1;
+            curr->owner = NULL;
+            contigMergeHole(curr);
+            break;
+        }
     }
-
-    MemSegment *seg = (MemSegment *)p->mem_segment;
-    if (seg->is_free || seg->owner_pcb != p)
-    {
-        fprintf(stderr, "Warning: contigFree segment mismatch for process %d.\n", p->data.id);
-        return;
-    }
-
-    seg->is_free = true;
-    seg->owner_id = -1;
-    seg->owner_pcb = NULL;
-
-    /* Freeing does NOT change next_search_start (Next Fit rule) */
-    contigMergeHole(seg);
 
     p->mem_start = -1;
     p->mem_block_size = 0;
-    p->mem_segment = NULL;
 }
 
 int contigTotalFree(void)
@@ -287,9 +246,4 @@ MemSegment *contigGetHead(void)
 void contigSetHead(MemSegment *new_head)
 {
     seg_head = new_head;
-}
-
-int contigGetNextSearchStart(void)
-{
-    return next_search_start;
 }

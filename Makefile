@@ -1,10 +1,10 @@
 build:
 	gcc process_generator.c -o process_generator.out
 	gcc clk.c -o clk.out
-	gcc scheduler.c memory.c mem_contiguous.c mem_buddy.c mem_bonus.c mem_swap.c -o scheduler.out -lm
+	gcc scheduler.c memory.c mem_contiguous.c mem_buddy.c mem_bonus.c -o scheduler.out -lm
 	gcc process.c -o process.out
 	gcc test_generator.c -o test_generator.out
-	gcc test_memory.c memory.c mem_contiguous.c mem_buddy.c mem_bonus.c mem_swap.c -o test_memory.out
+	gcc test_memory.c memory.c mem_contiguous.c mem_buddy.c mem_bonus.c -o test_memory.out
 
 clean:
 	rm -f *.out scheduler.log scheduler.perf memory.log bonus.log bonus.perf memory_stats.csv

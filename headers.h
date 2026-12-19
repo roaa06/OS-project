@@ -36,9 +36,9 @@ typedef enum
 typedef enum
 {
     BONUS_NONE = 0,
-    BONUS_COMPACT = 1,      /* Window compaction (optimized default) */
+    BONUS_COMPACT = 1,      // Window compaction (default)
     BONUS_SWAP = 2,
-    BONUS_COMPACT_FULL = 3  /* Full compaction (baseline) */
+    BONUS_COMPACT_FULL = 3  // Full compaction
 } BonusMode;
 
 typedef enum
@@ -106,10 +106,10 @@ typedef struct
     bool holds_resource;
     char held_resource_id[MAX_RESOURCE_NAME_LEN];
 
-    /* Phase 2 memory management fields (used by RR only) */
+    // Memory fields (used by RR only)
     int mem_start;
     int mem_block_size;
-    void *mem_segment;
+    int mem_entry_time;
     bool swapped_out;
 } PCB;
 

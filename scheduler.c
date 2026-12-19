@@ -1,5 +1,3 @@
-#include <errno.h>
-#include <stdarg.h>
 #include "headers.h"
 #include "memory.h"
 
@@ -21,8 +19,6 @@ FILE *bonus_log_file = NULL;
 
 PCB all_pcbs[MAX_PROCESSES];
 int all_pcb_count = 0;
-/* Simulation time each process last entered memory (arrival, scan, swap admission, or swap-in) */
-int last_mem_entry_time[MAX_PROCESSES];
 
 typedef struct QueueNode
 {
@@ -34,26 +30,26 @@ QueueNode *ready_head = NULL;
 QueueNode *ready_tail = NULL;
 int ready_count = 0;
 
-/* Memory wait queue (Phase 2, RR only): kept in (arrival_time, id) order */
+// Memory wait queue (FIFO by arrival_time, then id)
 QueueNode *mem_wait_head = NULL;
 QueueNode *mem_wait_tail = NULL;
 int mem_wait_count = 0;
 
-/* Swapped-out list (Bonus 2 swapping, RR only): kept in (arrival_time, id) order */
+// Swapped-out list (kept sorted by arrival_time, then id)
 QueueNode *swapped_head = NULL;
 QueueNode *swapped_tail = NULL;
 int swapped_count = 0;
 
-/* Memory and swap diagnostics (for bonus.perf and evaluation) */
+// Bonus metrics tracking
 int failed_allocations = 0;
-int max_mem_wait_queue_len = 0;
+int max_mem_wait_len = 0;
 int total_mem_wait_time = 0;
 int max_mem_wait_time = 0;
-int queued_admissions_count = 0;
+int wait_admissions = 0;
 int total_swaps = 0;
 int total_bytes_swapped = 0;
-long long external_frag_sum = 0;
-int external_frag_samples = 0;
+long long ext_frag_sum = 0;
+int ext_frag_samples = 0;
 
 PCB *blocked_queue[MAX_PROCESSES];
 int blocked_count = 0;
@@ -64,7 +60,6 @@ int cs_remaining = 0;
 int quantum_remaining = 0;
 bool cpu_was_idle = true;
 
-// Signal notification counter for child termination sanity check
 volatile sig_atomic_t termination_signals_received = 0;
 
 void handleChildTermination(int sig)
@@ -143,63 +138,13 @@ void fatalError(const char *msg)
     exit(1);
 }
 
-int pcbIndex(const PCB *p)
-{
-    if (p < all_pcbs || p >= all_pcbs + all_pcb_count)
-    {
-        fatalError("Invalid PCB pointer passed to pcbIndex.");
-    }
-    return (int)(p - all_pcbs);
-}
-
-bool comesBeforeInMemOrder(const PCB *a, const PCB *b)
+bool beforeInArrivalOrder(const PCB *a, const PCB *b)
 {
     if (a->data.arrival_time != b->data.arrival_time)
     {
         return a->data.arrival_time < b->data.arrival_time;
     }
     return a->data.id < b->data.id;
-}
-
-int compareProcessData(const void *a, const void *b)
-{
-    const ProcessData *p1 = (const ProcessData *)a;
-    const ProcessData *p2 = (const ProcessData *)b;
-    if (p1->arrival_time != p2->arrival_time)
-    {
-        return p1->arrival_time - p2->arrival_time;
-    }
-    return p1->id - p2->id;
-}
-
-void logBonusEvent(const char *fmt, ...)
-{
-    if (bonus_log_file == NULL)
-    {
-        return;
-    }
-    va_list args;
-    va_start(args, fmt);
-    vfprintf(bonus_log_file, fmt, args);
-    va_end(args);
-    fflush(bonus_log_file);
-}
-
-bool parseStrictInt(const char *s, int *out)
-{
-    if (s == NULL || s[0] == '\0')
-    {
-        return false;
-    }
-    char *end = NULL;
-    errno = 0;
-    long val = strtol(s, &end, 10);
-    if (errno != 0 || end == s || *end != '\0')
-    {
-        return false;
-    }
-    *out = (int)val;
-    return true;
 }
 
 PCB *createPCB(const ProcessData *data)
@@ -209,10 +154,7 @@ PCB *createPCB(const ProcessData *data)
         fatalError("Process table capacity exceeded (MAX_PROCESSES).");
     }
 
-    int idx = all_pcb_count++;
-    PCB *p = &all_pcbs[idx];
-    memset(p, 0, sizeof(PCB));
-
+    PCB *p = &all_pcbs[all_pcb_count++];
     p->data = *data;
     p->pid = -1;
     p->state = STATE_READY;
@@ -229,77 +171,11 @@ PCB *createPCB(const ProcessData *data)
     p->holds_resource = false;
     p->held_resource_id[0] = '\0';
 
-    /* Phase 2 memory management fields */
     p->mem_start = -1;
     p->mem_block_size = 0;
-    p->mem_segment = NULL;
+    p->mem_entry_time = -1;
     p->swapped_out = false;
-
-    last_mem_entry_time[idx] = -1;
     return p;
-}
-
-void sortedQueueInsert(QueueNode **head, QueueNode **tail, int *count, PCB *p)
-{
-    QueueNode *node = (QueueNode *)malloc(sizeof(QueueNode));
-    if (!node)
-    {
-        fatalError("Memory allocation failed for sortedQueueInsert.");
-    }
-    node->pcb = p;
-    node->next = NULL;
-
-    /* Fast path: append to tail when already in (arrival_time, id) order */
-    if (*tail == NULL)
-    {
-        *head = *tail = node;
-    }
-    else if (!comesBeforeInMemOrder(p, (*tail)->pcb))
-    {
-        (*tail)->next = node;
-        *tail = node;
-    }
-    else
-    {
-        QueueNode *curr = *head;
-        QueueNode *prev = NULL;
-        while (curr != NULL && !comesBeforeInMemOrder(p, curr->pcb))
-        {
-            prev = curr;
-            curr = curr->next;
-        }
-        node->next = curr;
-        if (prev == NULL)
-        {
-            *head = node;
-        }
-        else
-        {
-            prev->next = node;
-        }
-        if (curr == NULL)
-        {
-            *tail = node;
-        }
-    }
-    (*count)++;
-}
-
-void memWaitQueuePush(PCB *p)
-{
-    p->state = STATE_WAITING_MEMORY;
-    sortedQueueInsert(&mem_wait_head, &mem_wait_tail, &mem_wait_count, p);
-    if (mem_wait_count > max_mem_wait_queue_len)
-    {
-        max_mem_wait_queue_len = mem_wait_count;
-    }
-}
-
-void swappedListInsertSorted(PCB *p)
-{
-    p->state = STATE_SWAPPED_OUT;
-    p->swapped_out = true;
-    sortedQueueInsert(&swapped_head, &swapped_tail, &swapped_count, p);
 }
 
 void unlinkQueueNode(QueueNode **head, QueueNode **tail, int *count,
@@ -321,7 +197,63 @@ void unlinkQueueNode(QueueNode **head, QueueNode **tail, int *count,
     (*count)--;
 }
 
-void recordWaitQueueAdmission(const PCB *p, int sim_time)
+void memWaitQueuePush(PCB *p)
+{
+    QueueNode *node = (QueueNode *)malloc(sizeof(QueueNode));
+    node->pcb = p;
+    node->next = NULL;
+    p->state = STATE_WAITING_MEMORY;
+
+    if (mem_wait_tail == NULL)
+    {
+        mem_wait_head = mem_wait_tail = node;
+    }
+    else
+    {
+        mem_wait_tail->next = node;
+        mem_wait_tail = node;
+    }
+    mem_wait_count++;
+
+    if (mem_wait_count > max_mem_wait_len)
+    {
+        max_mem_wait_len = mem_wait_count;
+    }
+}
+
+void swappedListInsertSorted(PCB *p)
+{
+    QueueNode *node = (QueueNode *)malloc(sizeof(QueueNode));
+    node->pcb = p;
+    node->next = NULL;
+    p->state = STATE_SWAPPED_OUT;
+    p->swapped_out = true;
+
+    QueueNode *curr = swapped_head;
+    QueueNode *prev = NULL;
+    while (curr != NULL && !beforeInArrivalOrder(p, curr->pcb))
+    {
+        prev = curr;
+        curr = curr->next;
+    }
+
+    node->next = curr;
+    if (prev == NULL)
+    {
+        swapped_head = node;
+    }
+    else
+    {
+        prev->next = node;
+    }
+    if (curr == NULL)
+    {
+        swapped_tail = node;
+    }
+    swapped_count++;
+}
+
+void recordWaitAdmission(const PCB *p, int sim_time)
 {
     int waited = sim_time - p->data.arrival_time;
     if (waited < 0)
@@ -333,7 +265,7 @@ void recordWaitQueueAdmission(const PCB *p, int sim_time)
     {
         max_mem_wait_time = waited;
     }
-    queued_admissions_count++;
+    wait_admissions++;
 }
 
 int countInMemoryProcesses(void)
@@ -517,7 +449,7 @@ bool isBetterProcess(PCB *candidate, PCB *current_best)
         }
         return false;
     }
-    else // HPF or HPF Demotion
+    else
     {
         int candidate_priority = getActivePriority(candidate);
         int best_priority = getActivePriority(current_best);
@@ -672,10 +604,7 @@ void dispatchProcess(PCB *p, int current_time)
     else
     {
         logProcessEvent(current_time, p, "resumed");
-        if (p->pid != -1)
-        {
-            kill(p->pid, SIGCONT);
-        }
+        kill(p->pid, SIGCONT);
     }
 }
 
@@ -782,18 +711,16 @@ void generateBonusPerf(int finish_time)
     computePerfMetrics(finish_time, &m);
 
     double avg_mem_wait_all = (all_pcb_count > 0) ? (double)total_mem_wait_time / all_pcb_count : 0.0;
-    double avg_mem_wait_queued = (queued_admissions_count > 0)
-                                     ? (double)total_mem_wait_time / queued_admissions_count
+    double avg_mem_wait_queued = (wait_admissions > 0)
+                                     ? (double)total_mem_wait_time / wait_admissions
                                      : 0.0;
-    double avg_ext_frag = (external_frag_samples > 0)
-                              ? (double)external_frag_sum / external_frag_samples
+    double avg_ext_frag = (ext_frag_samples > 0)
+                              ? (double)ext_frag_sum / ext_frag_samples
                               : 0.0;
 
     if (bonus_mode == BONUS_COMPACT || bonus_mode == BONUS_COMPACT_FULL)
     {
-        int compactions = 0;
-        int blocks_moved = 0;
-        int bytes_moved = 0;
+        int compactions = 0, blocks_moved = 0, bytes_moved = 0;
         bool is_full = false;
         memGetCompactionStats(&compactions, &blocks_moved, &bytes_moved, &is_full);
 
@@ -810,11 +737,11 @@ void generateBonusPerf(int finish_time)
 
     fprintf(pf, "Avg external frag = %.2f\n", avg_ext_frag);
     fprintf(pf, "Failed allocations = %d\n", failed_allocations);
-    fprintf(pf, "Queued processes = %d\n", queued_admissions_count);
+    fprintf(pf, "Queued processes = %d\n", wait_admissions);
     fprintf(pf, "Avg mem wait (all) = %.2f\n", avg_mem_wait_all);
     fprintf(pf, "Avg mem wait (queued) = %.2f\n", avg_mem_wait_queued);
     fprintf(pf, "Max mem wait = %d\n", max_mem_wait_time);
-    fprintf(pf, "Max wait queue length = %d\n", max_mem_wait_queue_len);
+    fprintf(pf, "Max wait queue length = %d\n", max_mem_wait_len);
     fprintf(pf, "CPU utilization = %d%%\n", m.cpu_utilization);
     fprintf(pf, "Avg WTA = %.2f\n", m.avg_wta);
     fprintf(pf, "Avg Waiting = %d\n", m.avg_waiting);
@@ -827,7 +754,7 @@ void generateBonusPerf(int finish_time)
  * Modular Phase Handlers
  * ======================================================== */
 
-// Phase 1: Tick accounting (advances execution, quantum, and aging)
+// Phase 1: Tick accounting
 void tickAccounting(int sim_time)
 {
     if (cs_remaining > 0)
@@ -850,7 +777,6 @@ void tickAccounting(int sim_time)
         }
     }
 
-    // Consolidated single loop: advance waiting aging for all processes in ready queue
     for (QueueNode *curr = ready_head; curr != NULL; curr = curr->next)
     {
         curr->pcb->consecutive_ready_time++;
@@ -924,7 +850,7 @@ void releaseHeldResource(PCB *curr)
     }
 }
 
-// Phase 2: HPF resource release & capture handling
+// Phase 2: HPF resource handling
 void handleResources(int sim_time)
 {
     if (chosen_algo < ALGO_HPF || running_pcb == NULL || cs_remaining > 0)
@@ -934,7 +860,6 @@ void handleResources(int sim_time)
 
     PCB *curr = running_pcb;
 
-    // Resource release
     if (curr->holds_resource)
     {
         int r_idx = curr->current_resource_idx;
@@ -946,7 +871,6 @@ void handleResources(int sim_time)
         }
     }
 
-    // Resource capture
     if (!curr->holds_resource && curr->current_resource_idx < curr->data.resource_count)
     {
         int r_idx = curr->current_resource_idx;
@@ -986,9 +910,9 @@ void handleResources(int sim_time)
     }
 }
 
-// Phase 3: Process finish handling (and memory free for RR)
+// Phase 3: Process finish handling (frees memory for RR)
 void handleFinish(int sim_time, int *last_finish_time,
-                  bool *memory_freed, bool *memory_event_occurred)
+                  bool *memory_freed, bool *mem_event)
 {
     if (running_pcb == NULL || cs_remaining > 0)
     {
@@ -1014,27 +938,36 @@ void handleFinish(int sim_time, int *last_finish_time,
         else if (chosen_algo == ALGO_RR)
         {
             memFree(curr, sim_time);
-            curr->mem_start = -1;
-            curr->mem_block_size = 0;
-            curr->mem_segment = NULL;
             *memory_freed = true;
-            *memory_event_occurred = true;
+            *mem_event = true;
         }
 
         running_pcb = NULL;
     }
 }
 
-// Phase 3.5: Scan memory wait queue once after memory is freed (RR only).
-// In swap mode, performs a single combined scan with swapped-out processes,
-// ordered by (original arrival_time, ascending id).
-void scanMemoryWaitQueue(int sim_time, bool *memory_event_occurred)
+// Try allocating a waiting process; remove from wait queue on success
+static void tryAdmitWaiter(QueueNode *w_curr, QueueNode **w_prev, int sim_time, bool *mem_event)
 {
-    if (chosen_algo != ALGO_RR)
+    PCB *p = w_curr->pcb;
+    if (memAllocate(p, sim_time))
     {
-        return;
+        unlinkQueueNode(&mem_wait_head, &mem_wait_tail, &mem_wait_count, *w_prev, w_curr);
+        p->mem_entry_time = sim_time;
+        recordWaitAdmission(p, sim_time);
+        readyQueuePush(p);
+        *mem_event = true;
     }
+    else
+    {
+        failed_allocations++;
+        *w_prev = w_curr;
+    }
+}
 
+// Scan waiting (and swapped-out in swap mode) processes once after memory is freed
+void scanMemoryWaitQueue(int sim_time, bool *mem_event)
+{
     QueueNode *w_curr = mem_wait_head;
     QueueNode *w_prev = NULL;
 
@@ -1043,21 +976,7 @@ void scanMemoryWaitQueue(int sim_time, bool *memory_event_occurred)
         while (w_curr != NULL)
         {
             QueueNode *next = w_curr->next;
-            PCB *p = w_curr->pcb;
-
-            if (memAllocate(p, sim_time))
-            {
-                unlinkQueueNode(&mem_wait_head, &mem_wait_tail, &mem_wait_count, w_prev, w_curr);
-                last_mem_entry_time[pcbIndex(p)] = sim_time;
-                recordWaitQueueAdmission(p, sim_time);
-                readyQueuePush(p);
-                *memory_event_occurred = true;
-            }
-            else
-            {
-                failed_allocations++;
-                w_prev = w_curr;
-            }
+            tryAdmitWaiter(w_curr, &w_prev, sim_time, mem_event);
             w_curr = next;
         }
         return;
@@ -1068,38 +987,13 @@ void scanMemoryWaitQueue(int sim_time, bool *memory_event_occurred)
 
     while (w_curr != NULL || s_curr != NULL)
     {
-        bool pick_wait;
-        if (s_curr == NULL)
-        {
-            pick_wait = true;
-        }
-        else if (w_curr == NULL)
-        {
-            pick_wait = false;
-        }
-        else
-        {
-            pick_wait = comesBeforeInMemOrder(w_curr->pcb, s_curr->pcb);
-        }
+        bool pick_wait = (s_curr == NULL) ||
+                         (w_curr != NULL && beforeInArrivalOrder(w_curr->pcb, s_curr->pcb));
 
         if (pick_wait)
         {
             QueueNode *next = w_curr->next;
-            PCB *p = w_curr->pcb;
-
-            if (memAllocate(p, sim_time))
-            {
-                unlinkQueueNode(&mem_wait_head, &mem_wait_tail, &mem_wait_count, w_prev, w_curr);
-                last_mem_entry_time[pcbIndex(p)] = sim_time;
-                recordWaitQueueAdmission(p, sim_time);
-                readyQueuePush(p);
-                *memory_event_occurred = true;
-            }
-            else
-            {
-                failed_allocations++;
-                w_prev = w_curr;
-            }
+            tryAdmitWaiter(w_curr, &w_prev, sim_time, mem_event);
             w_curr = next;
         }
         else
@@ -1107,16 +1001,20 @@ void scanMemoryWaitQueue(int sim_time, bool *memory_event_occurred)
             QueueNode *next = s_curr->next;
             PCB *p = s_curr->pcb;
 
-            if (memSwapInAllocate(p, sim_time))
+            if (memSwapInAllocate(p))
             {
                 unlinkQueueNode(&swapped_head, &swapped_tail, &swapped_count, s_prev, s_curr);
                 p->swapped_out = false;
-                last_mem_entry_time[pcbIndex(p)] = sim_time;
-                logBonusEvent("At time %d swapped in %d bytes of process %d from %d to %d\n",
-                              sim_time, p->data.memsize, p->data.id,
-                              p->mem_start, p->mem_start + p->mem_block_size - 1);
+                p->mem_entry_time = sim_time;
+                if (bonus_log_file != NULL)
+                {
+                    fprintf(bonus_log_file, "At time %d swapped in %d bytes of process %d from %d to %d\n",
+                            sim_time, p->data.memsize, p->data.id,
+                            p->mem_start, p->mem_start + p->mem_block_size - 1);
+                    fflush(bonus_log_file);
+                }
                 readyQueuePush(p);
-                *memory_event_occurred = true;
+                *mem_event = true;
             }
             else
             {
@@ -1130,22 +1028,39 @@ void scanMemoryWaitQueue(int sim_time, bool *memory_event_occurred)
 
 static bool has_pending_arrival = false;
 static ProcessMessage pending_arrival_msg;
-static ProcessData arrival_batch[MAX_PROCESSES];
 
-// Phase 4: Receive arriving processes from IPC message queue (guarding against early clock arrivals)
-void receiveArrivals(int sim_time, bool *memory_event_occurred)
+static void handleSingleArrival(const ProcessData *data, int sim_time, bool *mem_event)
 {
-    int batch_count = 0;
+    PCB *p = createPCB(data);
 
+    if (chosen_algo == ALGO_RR)
+    {
+        if (memAllocate(p, sim_time))
+        {
+            p->mem_entry_time = sim_time;
+            readyQueuePush(p);
+            *mem_event = true;
+        }
+        else
+        {
+            failed_allocations++;
+            memWaitQueuePush(p);
+        }
+    }
+    else
+    {
+        readyQueuePush(p);
+    }
+}
+
+// Phase 4: Receive arriving processes from IPC message queue
+void receiveArrivals(int sim_time, bool *mem_event)
+{
     if (has_pending_arrival)
     {
         if (pending_arrival_msg.process.arrival_time <= sim_time)
         {
-            if (batch_count >= MAX_PROCESSES)
-            {
-                fatalError("Arrival batch capacity exceeded (MAX_PROCESSES).");
-            }
-            arrival_batch[batch_count++] = pending_arrival_msg.process;
+            handleSingleArrival(&pending_arrival_msg.process, sim_time, mem_event);
             has_pending_arrival = false;
         }
         else
@@ -1155,227 +1070,97 @@ void receiveArrivals(int sim_time, bool *memory_event_occurred)
     }
 
     ProcessMessage msg;
-    while (1)
+    while (msgrcv(msg_queue_id, &msg, sizeof(ProcessData), 1, IPC_NOWAIT) != -1)
     {
-        ssize_t res = msgrcv(msg_queue_id, &msg, sizeof(ProcessData), 1, IPC_NOWAIT);
-        if (res == -1)
-        {
-            if (errno == EINTR)
-            {
-                continue;
-            }
-            break;
-        }
-
         if (msg.process.arrival_time > sim_time)
         {
             pending_arrival_msg = msg;
             has_pending_arrival = true;
             break;
         }
-
-        if (batch_count >= MAX_PROCESSES)
-        {
-            fatalError("Arrival batch capacity exceeded (MAX_PROCESSES).");
-        }
-        arrival_batch[batch_count++] = msg.process;
-    }
-
-    if (batch_count > 1)
-    {
-        qsort(arrival_batch, batch_count, sizeof(ProcessData), compareProcessData);
-    }
-
-    for (int i = 0; i < batch_count; i++)
-    {
-        PCB *p = createPCB(&arrival_batch[i]);
-
-        if (chosen_algo == ALGO_RR)
-        {
-            if (p->data.memsize < 1 || p->data.memsize > MEMORY_SIZE)
-            {
-                fatalError("Process memsize is out of valid range (1..1024).");
-            }
-
-            if (memAllocate(p, sim_time))
-            {
-                last_mem_entry_time[pcbIndex(p)] = sim_time;
-                readyQueuePush(p);
-                *memory_event_occurred = true;
-            }
-            else
-            {
-                failed_allocations++;
-                memWaitQueuePush(p);
-            }
-        }
-        else
-        {
-            readyQueuePush(p);
-        }
+        handleSingleArrival(&msg.process, sim_time, mem_event);
     }
 }
 
-/* Build candidate array ordered from ready queue tail toward head
- * (furthest future run first). Running and switching processes are not
- * in the ready queue; guard defensively against them as well. */
-int buildSwapCandidates(PCB *candidates[], int cand_mem_entry_times[])
+// Swap out one ready-queue victim to disk
+static void swapOutVictim(PCB *victim, int sim_time)
 {
+    int old_start = victim->mem_start;
+    int old_end = victim->mem_start + victim->mem_block_size - 1;
+
+    readyQueueRemove(victim);
+    memSwapOutFree(victim);
+
+    if (bonus_log_file != NULL)
+    {
+        fprintf(bonus_log_file, "At time %d swapped out %d bytes of process %d from %d to %d\n",
+                sim_time, victim->data.memsize, victim->data.id, old_start, old_end);
+        fflush(bonus_log_file);
+    }
+
+    swappedListInsertSorted(victim);
+    total_swaps++;
+    total_bytes_swapped += victim->data.memsize;
+}
+
+// In swap mode, check if a process waiting >= quantum can enter memory by swapping ready victims
+void swapCheck(int sim_time, bool *mem_event)
+{
+    if (mem_wait_head == NULL || ready_count == 0)
+    {
+        return;
+    }
+
+    // Build ready-queue candidates ordered tail-to-head (runs furthest in the future first)
+    PCB *candidates[MAX_PROCESSES];
     int cand_count = 0;
     for (QueueNode *node = ready_head; node != NULL; node = node->next)
     {
-        if (node->pcb == running_pcb || node->pcb == switching_to_pcb)
-        {
-            continue;
-        }
-        if (cand_count >= MAX_PROCESSES)
-        {
-            fatalError("Swap candidate buffer exceeded (MAX_PROCESSES).");
-        }
         candidates[cand_count++] = node->pcb;
     }
-
-    /* Reverse so index 0 is ready_tail and index cand_count-1 is ready_head */
     for (int i = 0; i < cand_count / 2; i++)
     {
         PCB *tmp = candidates[i];
         candidates[i] = candidates[cand_count - 1 - i];
         candidates[cand_count - 1 - i] = tmp;
     }
-    for (int i = 0; i < cand_count; i++)
-    {
-        cand_mem_entry_times[i] = last_mem_entry_time[pcbIndex(candidates[i])];
-    }
-    return cand_count;
-}
 
-/* Swap out one ready-queue victim without sending any signal or logging to memory.log. */
-void swapOutVictim(PCB *victim, int sim_time)
-{
-    int old_start = victim->mem_start;
-    int old_end = victim->mem_start + victim->mem_block_size - 1;
-
-    if (!readyQueueRemove(victim))
-    {
-        fprintf(stderr, "Warning: failed to remove victim process %d from ready queue at time %d.\n",
-                victim->data.id, sim_time);
-        return;
-    }
-
-    memSwapOutFree(victim, sim_time);
-    victim->mem_start = -1;
-    victim->mem_block_size = 0;
-    victim->mem_segment = NULL;
-
-    logBonusEvent("At time %d swapped out %d bytes of process %d from %d to %d\n",
-                  sim_time, victim->data.memsize, victim->data.id, old_start, old_end);
-    swappedListInsertSorted(victim);
-
-    total_swaps++;
-    total_bytes_swapped += victim->data.memsize;
-}
-
-/* Validate victim choice before mutating any queue/memory state; swap out and admit waiter if valid. */
-bool trySwapForWaiter(QueueNode *w_prev, QueueNode *w_curr,
-                      PCB *const *candidates, const int *cand_mem_entry_times,
-                      int cand_count, int sim_time, bool *memory_event_occurred)
-{
-    static int victim_indices[MAX_PROCESSES];
-    static PCB *chosen_victims[MAX_PROCESSES];
-    static bool seen_index[MAX_PROCESSES];
-
-    PCB *waiter = w_curr->pcb;
-    int num_victims = memSelectSwapVictims(waiter, candidates, cand_mem_entry_times,
-                                           cand_count, sim_time,
-                                           victim_indices, MAX_PROCESSES);
-    if (num_victims <= 0)
-    {
-        return false;
-    }
-
-    /* Validate bounds and uniqueness before touching memory or queues */
-    memset(seen_index, 0, (size_t)cand_count * sizeof(bool));
-    for (int i = 0; i < num_victims; i++)
-    {
-        int vi = victim_indices[i];
-        if (vi < 0 || vi >= cand_count || seen_index[vi])
-        {
-            fprintf(stderr, "Warning: memSelectSwapVictims returned invalid or duplicate index for process %d at time %d; skipping.\n",
-                    waiter->data.id, sim_time);
-            return false;
-        }
-        seen_index[vi] = true;
-        chosen_victims[i] = candidates[vi];
-    }
-
-    /* Verify non-destructively that freeing the chosen victims lets waiter fit */
-    if (!memCanFitAfterSwap(chosen_victims, num_victims, waiter->data.memsize))
-    {
-        fprintf(stderr, "Warning: chosen victim(s) cannot fit process %d (%d bytes) at time %d; skipping waiter.\n",
-                waiter->data.id, waiter->data.memsize, sim_time);
-        return false;
-    }
-
-    for (int i = 0; i < num_victims; i++)
-    {
-        swapOutVictim(chosen_victims[i], sim_time);
-    }
-    *memory_event_occurred = true;
-
-    /* Admit waiter (its first allocation: written to memory.log). Never crash if allocation fails. */
-    if (!memAllocate(waiter, sim_time))
-    {
-        fprintf(stderr, "Warning: waiter process %d still failed allocation after swap-out at time %d; keeping in wait queue.\n",
-                waiter->data.id, sim_time);
-        failed_allocations++;
-        return true;
-    }
-
-    unlinkQueueNode(&mem_wait_head, &mem_wait_tail, &mem_wait_count, w_prev, w_curr);
-    last_mem_entry_time[pcbIndex(waiter)] = sim_time;
-    recordWaitQueueAdmission(waiter, sim_time);
-    readyQueuePush(waiter);
-    return true;
-}
-
-// Phase 4.5 (Bonus 2, swapping mode only): check if a long-waiting process in
-// mem_wait (wait >= T, default T = quantum) can be admitted by swapping out
-// ready-queue victim(s). At most one swap action per second.
-void swapCheck(int sim_time, bool *memory_event_occurred)
-{
-    if (chosen_algo != ALGO_RR || bonus_mode != BONUS_SWAP)
-    {
-        return;
-    }
-    if (mem_wait_head == NULL || ready_count == 0)
-    {
-        return;
-    }
-
-    static PCB *candidates[MAX_PROCESSES];
-    static int cand_mem_entry_times[MAX_PROCESSES];
-    int cand_count = buildSwapCandidates(candidates, cand_mem_entry_times);
-    if (cand_count == 0)
-    {
-        return;
-    }
-
-    int threshold_T = quantum;
+    int threshold = quantum;
     QueueNode *w_curr = mem_wait_head;
     QueueNode *w_prev = NULL;
 
     while (w_curr != NULL)
     {
-        if (sim_time - w_curr->pcb->data.arrival_time < threshold_T)
-        {
-            /* Wait queue is ordered by arrival_time, so later nodes waited <= this value */
-            break;
-        }
-        if (trySwapForWaiter(w_prev, w_curr, candidates, cand_mem_entry_times,
-                             cand_count, sim_time, memory_event_occurred))
+        PCB *waiter = w_curr->pcb;
+        if (sim_time - waiter->data.arrival_time < threshold)
         {
             break;
         }
+
+        PCB *chosen[2] = { NULL, NULL };
+        int n = memPickSwapVictims(waiter->data.memsize, candidates, cand_count, sim_time, chosen);
+        if (n > 0)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                swapOutVictim(chosen[i], sim_time);
+            }
+            *mem_event = true;
+
+            if (memAllocate(waiter, sim_time))
+            {
+                unlinkQueueNode(&mem_wait_head, &mem_wait_tail, &mem_wait_count, w_prev, w_curr);
+                waiter->mem_entry_time = sim_time;
+                recordWaitAdmission(waiter, sim_time);
+                readyQueuePush(waiter);
+            }
+            else
+            {
+                failed_allocations++;
+            }
+            break; // Max one swap action per second
+        }
+
         w_prev = w_curr;
         w_curr = w_curr->next;
     }
@@ -1433,14 +1218,13 @@ void scheduleProcesses(int sim_time)
             cpu_was_idle = true;
         }
     }
-    else // HPF or HPF Bonus Demotion
+    else
     {
         if (running_pcb != NULL)
         {
             if (ready_count > 0)
             {
                 PCB *best_ready = readyQueuePeekBest();
-
                 int ready_priority = getActivePriority(best_ready);
                 int running_priority = getActivePriority(running_pcb);
 
@@ -1470,126 +1254,36 @@ void scheduleProcesses(int sim_time)
 
 int main(int argc, char *argv[])
 {
-    if (argc < 5)
+    if (argc >= 5)
     {
-        fprintf(stderr, "Usage: %s <algo> <count> <quantum> <context_switch> [mem_policy] [compact|swap|stats ...]\n",
-                argv[0]);
-        return 1;
+        chosen_algo = atoi(argv[1]);
+        total_processes = atoi(argv[2]);
+        quantum = atoi(argv[3]);
+        context_switch_time = atoi(argv[4]);
     }
 
-    if (!parseStrictInt(argv[1], &chosen_algo) || chosen_algo < ALGO_SJF || chosen_algo > ALGO_HPF_DEMOTION)
+    if (chosen_algo == ALGO_RR && argc >= 6)
     {
-        fprintf(stderr, "Error: invalid scheduling algorithm '%s' (expected 1..4).\n", argv[1]);
-        return 1;
-    }
-    if (!parseStrictInt(argv[2], &total_processes) || total_processes < 0)
-    {
-        fprintf(stderr, "Error: invalid total process count '%s'.\n", argv[2]);
-        return 1;
-    }
-    if (!parseStrictInt(argv[3], &quantum) || (chosen_algo == ALGO_RR && quantum <= 0))
-    {
-        fprintf(stderr, "Error: invalid quantum '%s'.\n", argv[3]);
-        return 1;
-    }
-    if (!parseStrictInt(argv[4], &context_switch_time) || context_switch_time < 0)
-    {
-        fprintf(stderr, "Error: invalid context switch time '%s'.\n", argv[4]);
-        return 1;
-    }
-
-    if (chosen_algo == ALGO_RR)
-    {
-        if (argc < 6)
-        {
-            fprintf(stderr, "Error: Round Robin requires memory policy in argv[5] (1=Worst, 2=Next, 3=Buddy, 4=Best).\n");
-            return 1;
-        }
-        if (!parseStrictInt(argv[5], &mem_policy) || mem_policy < MEM_WORST_FIT || mem_policy > MEM_BEST_FIT)
-        {
-            fprintf(stderr, "Error: invalid memory policy '%s' (expected 1=Worst, 2=Next, 3=Buddy, 4=Best).\n", argv[5]);
-            return 1;
-        }
-
-        bool saw_compact = false;
-        bool saw_compact_full = false;
-        bool saw_swap = false;
+        mem_policy = atoi(argv[5]);
         for (int i = 6; i < argc; i++)
         {
             if (strcmp(argv[i], "compact") == 0)
             {
-                saw_compact = true;
+                bonus_mode = BONUS_COMPACT;
             }
             else if (strcmp(argv[i], "compact_full") == 0)
             {
-                saw_compact_full = true;
+                bonus_mode = BONUS_COMPACT_FULL;
             }
             else if (strcmp(argv[i], "swap") == 0)
             {
-                saw_swap = true;
+                bonus_mode = BONUS_SWAP;
             }
             else if (strcmp(argv[i], "stats") == 0)
             {
                 enable_stats = true;
             }
-            else
-            {
-                fprintf(stderr, "Error: unknown optional argument '%s' (expected compact, compact_full, swap, or stats).\n", argv[i]);
-                return 1;
-            }
         }
-
-        if (saw_compact && saw_compact_full)
-        {
-            fprintf(stderr, "Error: 'compact' and 'compact_full' cannot be used together.\n");
-            return 1;
-        }
-        if ((saw_compact || saw_compact_full) && saw_swap)
-        {
-            fprintf(stderr, "Error: compaction and 'swap' cannot be used together in the same simulation run.\n");
-            return 1;
-        }
-        if ((saw_compact || saw_compact_full) && mem_policy == MEM_BUDDY)
-        {
-            fprintf(stderr, "Error: compaction is not supported with Buddy memory allocation.\n");
-            return 1;
-        }
-
-        if (saw_compact_full)
-        {
-            bonus_mode = BONUS_COMPACT_FULL;
-        }
-        else if (saw_compact)
-        {
-            bonus_mode = BONUS_COMPACT;
-        }
-        else if (saw_swap)
-        {
-            bonus_mode = BONUS_SWAP;
-        }
-        else
-        {
-            bonus_mode = BONUS_NONE;
-        }
-    }
-    else
-    {
-        /* SJF, HPF, and HPF Demotion do not use memory management */
-        for (int i = 5; i < argc; i++)
-        {
-            if (strcmp(argv[i], "compact") == 0 ||
-                strcmp(argv[i], "compact_full") == 0 ||
-                strcmp(argv[i], "swap") == 0 ||
-                strcmp(argv[i], "stats") == 0)
-            {
-                fprintf(stderr, "Warning: optional argument '%s' is ignored for SJF/HPF algorithms.\n", argv[i]);
-            }
-        }
-    }
-
-    for (int i = 0; i < MAX_PROCESSES; i++)
-    {
-        last_mem_entry_time[i] = -1;
     }
 
     struct sigaction sa;
@@ -1630,18 +1324,14 @@ int main(int argc, char *argv[])
         if (enable_stats)
         {
             stats_file = fopen("memory_stats.csv", "w");
-            if (!stats_file)
+            if (stats_file)
             {
-                perror("Error creating memory_stats.csv");
-                closeAllResources();
-                destroyClk(false);
-                return 1;
+                fprintf(stats_file, "time,policy,free_bytes,largest_free,internal_frag,external_frag,in_memory,waiting\n");
+                fflush(stats_file);
             }
-            fprintf(stats_file, "time,policy,free_bytes,largest_free,internal_frag,external_frag,in_memory,waiting\n");
-            fflush(stats_file);
         }
 
-        if (bonus_mode == BONUS_SWAP)
+        if (bonus_mode != BONUS_NONE)
         {
             bonus_log_file = fopen("bonus.log", "w");
             if (!bonus_log_file)
@@ -1653,7 +1343,7 @@ int main(int argc, char *argv[])
             }
         }
 
-        memInit(mem_policy, bonus_mode, memory_log_file);
+        memInit(mem_policy, bonus_mode, memory_log_file, bonus_log_file);
         mem_initialized = true;
     }
 
@@ -1675,29 +1365,29 @@ int main(int argc, char *argv[])
             usleep(30000);
 
             bool memory_freed = false;
-            bool memory_event_occurred = false;
+            bool mem_event = false;
 
             tickAccounting(sim_time);
             handleResources(sim_time);
-            handleFinish(sim_time, &last_finish_time, &memory_freed, &memory_event_occurred);
+            handleFinish(sim_time, &last_finish_time, &memory_freed, &mem_event);
             if (chosen_algo == ALGO_RR && memory_freed)
             {
-                scanMemoryWaitQueue(sim_time, &memory_event_occurred);
+                scanMemoryWaitQueue(sim_time, &mem_event);
             }
-            receiveArrivals(sim_time, &memory_event_occurred);
+            receiveArrivals(sim_time, &mem_event);
             if (chosen_algo == ALGO_RR && bonus_mode == BONUS_SWAP)
             {
-                swapCheck(sim_time, &memory_event_occurred);
+                swapCheck(sim_time, &mem_event);
             }
             scheduleProcesses(sim_time);
 
             if (chosen_algo == ALGO_RR && bonus_mode != BONUS_NONE)
             {
-                external_frag_sum += memExternalFrag();
-                external_frag_samples++;
+                ext_frag_sum += memExternalFrag();
+                ext_frag_samples++;
             }
 
-            if (chosen_algo == ALGO_RR && enable_stats && memory_event_occurred)
+            if (chosen_algo == ALGO_RR && enable_stats && mem_event)
             {
                 memWriteStats(stats_file, sim_time, countInMemoryProcesses(), mem_wait_count);
             }
@@ -1707,28 +1397,6 @@ int main(int argc, char *argv[])
     if (termination_signals_received < total_processes)
     {
         usleep(10000);
-    }
-
-    /* End-of-simulation sanity checks (Phase 2, RR only) */
-    if (chosen_algo == ALGO_RR)
-    {
-        if (ready_count != 0)
-        {
-            fprintf(stderr, "Warning: ready queue not empty at end of simulation (%d remaining).\n", ready_count);
-        }
-        if (mem_wait_count != 0)
-        {
-            fprintf(stderr, "Warning: memory wait queue not empty at end of simulation (%d remaining).\n", mem_wait_count);
-        }
-        if (swapped_count != 0)
-        {
-            fprintf(stderr, "Warning: swapped-out list not empty at end of simulation (%d remaining).\n", swapped_count);
-        }
-        if (!memIsAllFree())
-        {
-            fprintf(stderr, "Warning: memory not restored to one free block of %d bytes at end of simulation (free=%d, largest=%d).\n",
-                    MEMORY_SIZE, memTotalFree(), memLargestFree());
-        }
     }
 
     if (chosen_algo == ALGO_RR && bonus_mode != BONUS_NONE)

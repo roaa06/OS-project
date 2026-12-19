@@ -1,93 +1,44 @@
-#include "memory_internal.h"
+#include "memory.h"
 
-/*
- * Bonus 1: Memory Compaction (Member 2).
- *
- * Supports two algorithms over the contiguous segment list (Best, Worst, Next Fit):
- *   - Window compaction (default, `compact`): finds the contiguous window of
- *     segments containing >= req_memsize free bytes with the fewest allocated
- *     bytes inside (ties broken by lowest address) and slides only those blocks.
- *   - Full compaction (baseline, `compact_full`): slides all allocated blocks
- *     down to address 0, leaving one free hole at the top.
- *
- * Both versions share compactSegmentRange() and reuse contigMergeHole() so holes
- * remain maximal. Dynamic relocation updates MemSegment.start and PCB.mem_start
- * while preserving every PCB.mem_segment pointer. Next Fit's next_search_start
- * is intentionally unchanged because a move is not an allocation.
- *
- * Note: Member 3's memory-side swapping helpers live in a separate file
- * (mem_swap.c) to avoid merge conflicts.
- */
+#define SWAP_MIN_STAY 5
 
-static FILE *compact_log_file = NULL;
-static bool use_full_compaction = false;
+static FILE *bonus_log_file = NULL;
+static bool full_compaction = false;
 static int compaction_count = 0;
 static int blocks_moved_count = 0;
 static int bytes_moved_total = 0;
 
-static void logBlockMove(int now, const MemSegment *seg, int new_start)
+void bonusCompactInit(bool full_mode, FILE *bonus_log)
 {
-    int old_start = seg->start;
-    int old_end = old_start + seg->size - 1;
-    int new_end = new_start + seg->size - 1;
+    full_compaction = full_mode;
+    bonus_log_file = bonus_log;
+    compaction_count = 0;
+    blocks_moved_count = 0;
+    bytes_moved_total = 0;
+}
 
-    if (compact_log_file != NULL)
+static void logMove(int now, MemSegment *seg, int new_start)
+{
+    if (bonus_log_file != NULL)
     {
-        fprintf(compact_log_file, "At time %d moved %d bytes of process %d from %d to %d to %d to %d\n",
-                now, seg->size, seg->owner_id, old_start, old_end, new_start, new_end);
-        fflush(compact_log_file);
+        fprintf(bonus_log_file, "At time %d moved %d bytes of process %d from %d to %d to %d to %d\n",
+                now, seg->size, seg->pid,
+                seg->start, seg->start + seg->size - 1,
+                new_start, new_start + seg->size - 1);
+        fflush(bonus_log_file);
     }
-
     blocks_moved_count++;
     bytes_moved_total += seg->size;
 }
 
-void bonusCompactInit(bool use_full_mode)
+// Slide allocated blocks in [win_left..win_right] down and collect free space into one hole
+static bool compactRange(MemSegment *win_left, MemSegment *win_right, int now)
 {
-    bonusCompactDestroy();
-    use_full_compaction = use_full_mode;
-    compaction_count = 0;
-    blocks_moved_count = 0;
-    bytes_moved_total = 0;
-
-    compact_log_file = fopen("bonus.log", "w");
-    if (compact_log_file == NULL)
-    {
-        perror("Error creating bonus.log");
-    }
-}
-
-void bonusCompactSetMode(bool use_full_mode)
-{
-    use_full_compaction = use_full_mode;
-}
-
-/* Slide all allocated segments in [win_left, win_right] (inclusive) down to
- * win_left->start, collect their free space into one hole at the right end of
- * the window, and pass the new hole through contigMergeHole(). */
-static bool compactSegmentRange(MemSegment *win_left, MemSegment *win_right, int now)
-{
-    if (win_left == NULL || win_right == NULL)
-    {
-        return false;
-    }
-
-    /* Allocate the new hole node before modifying the list so OOM cannot corrupt it */
-    MemSegment *new_hole = (MemSegment *)malloc(sizeof(MemSegment));
-    if (new_hole == NULL)
-    {
-        fprintf(stderr, "Error: failed to allocate hole node during compaction.\n");
-        return false;
-    }
-
     MemSegment *before_win = win_left->prev;
     MemSegment *after_win = win_right->next;
-    int win_start = win_left->start;
-    int win_end_excl = win_right->start + win_right->size;
-    int cursor = win_start;
-
-    MemSegment *alloc_head = NULL;
-    MemSegment *alloc_tail = NULL;
+    int win_end = win_right->start + win_right->size;
+    int cursor = win_left->start;
+    MemSegment *last_kept = NULL;
     bool moved_any = false;
 
     MemSegment *curr = win_left;
@@ -96,78 +47,59 @@ static bool compactSegmentRange(MemSegment *win_left, MemSegment *win_right, int
         MemSegment *next = curr->next;
         if (curr->is_free)
         {
+            if (curr->prev != NULL)
+            {
+                curr->prev->next = curr->next;
+            }
+            else
+            {
+                contigSetHead(curr->next);
+            }
+            if (curr->next != NULL)
+            {
+                curr->next->prev = curr->prev;
+            }
             free(curr);
         }
         else
         {
             if (curr->start != cursor)
             {
-                logBlockMove(now, curr, cursor);
+                logMove(now, curr, cursor);
                 curr->start = cursor;
-                if (curr->owner_pcb != NULL)
-                {
-                    curr->owner_pcb->mem_start = cursor;
-                }
+                curr->owner->mem_start = cursor;
                 moved_any = true;
             }
             cursor += curr->size;
-
-            curr->prev = alloc_tail;
-            curr->next = NULL;
-            if (alloc_tail == NULL)
-            {
-                alloc_head = curr;
-            }
-            else
-            {
-                alloc_tail->next = curr;
-            }
-            alloc_tail = curr;
+            last_kept = curr;
         }
         curr = next;
     }
 
-    int new_hole_size = win_end_excl - cursor;
+    MemSegment *new_hole = (MemSegment *)malloc(sizeof(MemSegment));
     new_hole->start = cursor;
-    new_hole->size = new_hole_size;
+    new_hole->size = win_end - cursor;
     new_hole->is_free = true;
-    new_hole->owner_id = -1;
-    new_hole->owner_pcb = NULL;
+    new_hole->pid = -1;
+    new_hole->owner = NULL;
 
-    if (alloc_head != NULL)
+    MemSegment *left_anchor = (last_kept != NULL) ? last_kept : before_win;
+    new_hole->prev = left_anchor;
+    new_hole->next = after_win;
+
+    if (left_anchor != NULL)
     {
-        alloc_head->prev = before_win;
-        if (before_win != NULL)
-        {
-            before_win->next = alloc_head;
-        }
-        else
-        {
-            contigSetHead(alloc_head);
-        }
-        alloc_tail->next = new_hole;
-        new_hole->prev = alloc_tail;
+        left_anchor->next = new_hole;
     }
     else
     {
-        new_hole->prev = before_win;
-        if (before_win != NULL)
-        {
-            before_win->next = new_hole;
-        }
-        else
-        {
-            contigSetHead(new_hole);
-        }
+        contigSetHead(new_hole);
     }
-
-    new_hole->next = after_win;
     if (after_win != NULL)
     {
         after_win->prev = new_hole;
     }
 
-    /* Reuse memFree's merge helper so adjacent holes remain maximal */
     contigMergeHole(new_hole);
 
     if (moved_any)
@@ -180,19 +112,19 @@ static bool compactSegmentRange(MemSegment *win_left, MemSegment *win_right, int
 static bool compactFull(int now)
 {
     MemSegment *head = contigGetHead();
+    MemSegment *tail = head;
+    while (tail != NULL && tail->next != NULL)
+    {
+        tail = tail->next;
+    }
     if (head == NULL)
     {
         return false;
     }
-    MemSegment *tail = head;
-    while (tail->next != NULL)
-    {
-        tail = tail->next;
-    }
-    return compactSegmentRange(head, tail, now);
+    return compactRange(head, tail, now);
 }
 
-static bool compactWindow(int req_memsize, int now)
+static bool compactWindow(int req_size, int now)
 {
     MemSegment *left = contigGetHead();
     MemSegment *right = left;
@@ -213,9 +145,8 @@ static bool compactWindow(int req_memsize, int now)
             used_in_win += right->size;
         }
 
-        while (left != NULL && free_in_win >= req_memsize)
+        while (left != NULL && free_in_win >= req_size)
         {
-            /* Strict '<' breaks equal-cost ties in favor of the lower address */
             if (used_in_win < best_used)
             {
                 best_used = used_in_win;
@@ -243,51 +174,141 @@ static bool compactWindow(int req_memsize, int now)
         right = right->next;
     }
 
-    if (best_left == NULL || best_right == NULL)
+    if (best_left == NULL)
     {
         return false;
     }
-    return compactSegmentRange(best_left, best_right, now);
+    return compactRange(best_left, best_right, now);
 }
 
-bool bonusCompact(int req_memsize, int now)
+bool bonusCompact(int req_size, int now)
 {
-    if (req_memsize < 1 || contigTotalFree() < req_memsize)
-    {
-        return false;
-    }
-    if (use_full_compaction)
+    if (full_compaction)
     {
         return compactFull(now);
     }
-    return compactWindow(req_memsize, now);
+    return compactWindow(req_size, now);
 }
 
 void bonusCompactGetStats(int *compactions, int *blocks_moved, int *bytes_moved, bool *is_full)
 {
-    if (compactions != NULL)
-    {
-        *compactions = compaction_count;
-    }
-    if (blocks_moved != NULL)
-    {
-        *blocks_moved = blocks_moved_count;
-    }
-    if (bytes_moved != NULL)
-    {
-        *bytes_moved = bytes_moved_total;
-    }
-    if (is_full != NULL)
-    {
-        *is_full = use_full_compaction;
-    }
+    if (compactions != NULL) *compactions = compaction_count;
+    if (blocks_moved != NULL) *blocks_moved = blocks_moved_count;
+    if (bytes_moved != NULL) *bytes_moved = bytes_moved_total;
+    if (is_full != NULL) *is_full = full_compaction;
 }
 
-void bonusCompactDestroy(void)
+static bool isVictim(PCB *p, PCB *victims[], int victim_count)
 {
-    if (compact_log_file != NULL)
+    for (int i = 0; i < victim_count; i++)
     {
-        fclose(compact_log_file);
-        compact_log_file = NULL;
+        if (victims[i] == p)
+        {
+            return true;
+        }
     }
+    return false;
+}
+
+static bool canFitWithVictims(int policy, PCB *victims[], int victim_count, int req_size)
+{
+    if (policy == MEM_BUDDY)
+    {
+        return buddyCanFitWithVictims(victims, victim_count, req_size);
+    }
+
+    int free_run = 0;
+    for (MemSegment *curr = contigGetHead(); curr != NULL; curr = curr->next)
+    {
+        if (curr->is_free || isVictim(curr->owner, victims, victim_count))
+        {
+            free_run += curr->size;
+            if (free_run >= req_size)
+            {
+                return true;
+            }
+        }
+        else
+        {
+            free_run = 0;
+        }
+    }
+    return false;
+}
+
+static bool canSwapOut(PCB *cand, int now)
+{
+    if (cand->mem_start < 0 || cand->mem_block_size <= 0)
+    {
+        return false;
+    }
+    if (cand->mem_entry_time != -1 && (now - cand->mem_entry_time) < SWAP_MIN_STAY)
+    {
+        return false;
+    }
+    return true;
+}
+
+// Candidates arrive ordered from ready-queue tail toward head (runs furthest in the future).
+// Pick the smallest single victim that fits the request, or smallest pair if no single fits.
+int bonusPickSwapVictims(int policy, int req_size, PCB *candidates[], int count, int now, PCB *chosen[])
+{
+    PCB *best = NULL;
+    int best_size = MEMORY_SIZE + 1;
+
+    for (int i = 0; i < count; i++)
+    {
+        if (!canSwapOut(candidates[i], now) || candidates[i]->mem_block_size >= best_size)
+        {
+            continue;
+        }
+        if (canFitWithVictims(policy, &candidates[i], 1, req_size))
+        {
+            best_size = candidates[i]->mem_block_size;
+            best = candidates[i];
+        }
+    }
+    if (best != NULL)
+    {
+        chosen[0] = best;
+        return 1;
+    }
+
+    int best_pair_size = MEMORY_SIZE + 1;
+    PCB *best_a = NULL;
+    PCB *best_b = NULL;
+    for (int i = 0; i < count; i++)
+    {
+        if (!canSwapOut(candidates[i], now))
+        {
+            continue;
+        }
+        for (int j = i + 1; j < count; j++)
+        {
+            if (!canSwapOut(candidates[j], now))
+            {
+                continue;
+            }
+            int pair_size = candidates[i]->mem_block_size + candidates[j]->mem_block_size;
+            if (pair_size >= best_pair_size)
+            {
+                continue;
+            }
+            PCB *pair[2] = { candidates[i], candidates[j] };
+            if (canFitWithVictims(policy, pair, 2, req_size))
+            {
+                best_pair_size = pair_size;
+                best_a = candidates[i];
+                best_b = candidates[j];
+            }
+        }
+    }
+    if (best_a != NULL)
+    {
+        chosen[0] = best_a;
+        chosen[1] = best_b;
+        return 2;
+    }
+
+    return 0;
 }
