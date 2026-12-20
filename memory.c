@@ -72,8 +72,7 @@ bool memAllocate(PCB *p, int now)
     bool ok = allocateBlock(p);
 
     // Trigger compaction only when there is enough total free space to satisfy the request
-    if (!ok && (active_bonus == BONUS_COMPACT || active_bonus == BONUS_COMPACT_FULL) &&
-        contigTotalFree() >= p->data.memsize)
+    if (!ok && (active_bonus == BONUS_COMPACT || active_bonus == BONUS_COMPACT_FULL) && contigTotalFree() >= p->data.memsize)
     {
         if (bonusCompact(p->data.memsize, now))
         {
@@ -83,9 +82,7 @@ bool memAllocate(PCB *p, int now)
 
     if (ok && mem_log_file != NULL)
     {
-        fprintf(mem_log_file, "At time %d allocated %d bytes for process %d from %d to %d\n",
-                now, p->data.memsize, p->data.id,
-                p->mem_start, p->mem_start + p->mem_block_size - 1);
+        fprintf(mem_log_file, "At time %d allocated %d bytes for process %d from %d to %d\n", now, p->data.memsize, p->data.id, p->mem_start, p->mem_start + p->mem_block_size - 1);
         fflush(mem_log_file);
     }
     return ok;
@@ -99,9 +96,7 @@ void memFree(PCB *p, int now)
     }
     if (mem_log_file != NULL)
     {
-        fprintf(mem_log_file, "At time %d freed %d bytes from process %d from %d to %d\n",
-                now, p->data.memsize, p->data.id,
-                p->mem_start, p->mem_start + p->mem_block_size - 1);
+        fprintf(mem_log_file, "At time %d freed %d bytes from process %d from %d to %d\n", now, p->data.memsize, p->data.id, p->mem_start, p->mem_start + p->mem_block_size - 1);
         fflush(mem_log_file);
     }
     freeBlock(p);
@@ -169,15 +164,7 @@ void memWriteStats(FILE *f, int now, int in_memory, int waiting)
     {
         return;
     }
-    fprintf(f, "%d,%s,%d,%d,%d,%d,%d,%d\n",
-            now,
-            policyName(active_policy),
-            memTotalFree(),
-            memLargestFree(),
-            memInternalFrag(),
-            memExternalFrag(),
-            in_memory,
-            waiting);
+    fprintf(f, "%d,%s,%d,%d,%d,%d,%d,%d\n", now, policyName(active_policy), memTotalFree(), memLargestFree(), memInternalFrag(), memExternalFrag(), in_memory, waiting);
     fflush(f);
 }
 

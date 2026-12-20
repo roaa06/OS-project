@@ -22,10 +22,7 @@ static void logMove(int now, MemSegment *seg, int new_start)
 {
     if (bonus_log_file != NULL)
     {
-        fprintf(bonus_log_file, "At time %d moved %d bytes of process %d from %d to %d to %d to %d\n",
-                now, seg->size, seg->pid,
-                seg->start, seg->start + seg->size - 1,
-                new_start, new_start + seg->size - 1);
+        fprintf(bonus_log_file, "At time %d moved %d bytes of process %d from %d to %d to %d to %d\n", now, seg->size, seg->pid, seg->start, seg->start + seg->size - 1, new_start, new_start + seg->size - 1);
         fflush(bonus_log_file);
     }
     blocks_moved_count++;

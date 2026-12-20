@@ -179,8 +179,7 @@ PCB *createPCB(const ProcessData *data)
     return p;
 }
 
-void unlinkQueueNode(QueueNode **head, QueueNode **tail, int *count,
-                     QueueNode *prev, QueueNode *node)
+void unlinkQueueNode(QueueNode **head, QueueNode **tail, int *count, QueueNode *prev, QueueNode *node)
 {
     if (prev == NULL)
     {
@@ -274,9 +273,7 @@ int countInMemoryProcesses(void)
     int count = 0;
     for (int i = 0; i < all_pcb_count; i++)
     {
-        if (all_pcbs[i].mem_start != -1 &&
-            all_pcbs[i].state != STATE_FINISHED &&
-            !all_pcbs[i].swapped_out)
+        if (all_pcbs[i].mem_start != -1 && all_pcbs[i].state != STATE_FINISHED && !all_pcbs[i].swapped_out)
         {
             count++;
         }
@@ -374,8 +371,7 @@ void updateInheritedPriority(PCB *holder)
     {
         PCB *b = blocked_queue[i];
         int resource_index = b->current_resource_idx;
-        if (resource_index < b->data.resource_count &&
-            strcmp(b->data.resources[resource_index].resource_id, holder->held_resource_id) == 0)
+        if (resource_index < b->data.resource_count && strcmp(b->data.resources[resource_index].resource_id, holder->held_resource_id) == 0)
         {
             int priority = b->original_priority;
             if (best_inherited == -1 || priority < best_inherited)
@@ -442,8 +438,7 @@ bool isBetterProcess(PCB *candidate, PCB *current_best)
             {
                 return true;
             }
-            if (candidate->data.arrival_time == current_best->data.arrival_time &&
-                candidate->data.id < current_best->data.id)
+            if (candidate->data.arrival_time == current_best->data.arrival_time && candidate->data.id < current_best->data.id)
             {
                 return true;
             }
@@ -562,15 +557,11 @@ void logProcessEvent(int current_time, PCB *p, const char *event_type)
     {
         int ta = current_time - p->data.arrival_time;
         double wta = (double)ta / p->data.runtime;
-        fprintf(log_file, "At time %d process %d %s arr %d total %d remain %d wait %d TA %d WTA %.2f\n",
-                current_time, p->data.id, event_type, p->data.arrival_time,
-                p->data.runtime, p->remaining_time, wait, ta, wta);
+        fprintf(log_file, "At time %d process %d %s arr %d total %d remain %d wait %d TA %d WTA %.2f\n", current_time, p->data.id, event_type, p->data.arrival_time, p->data.runtime, p->remaining_time, wait, ta, wta);
     }
     else
     {
-        fprintf(log_file, "At time %d process %d %s arr %d total %d remain %d wait %d\n",
-                current_time, p->data.id, event_type, p->data.arrival_time,
-                p->data.runtime, p->remaining_time, wait);
+        fprintf(log_file, "At time %d process %d %s arr %d total %d remain %d wait %d\n", current_time, p->data.id, event_type, p->data.arrival_time, p->data.runtime, p->remaining_time, wait);
     }
     fflush(log_file);
 }
@@ -712,12 +703,8 @@ void generateBonusPerf(int finish_time)
     computePerfMetrics(finish_time, &m);
 
     double avg_mem_wait_all = (all_pcb_count > 0) ? (double)total_mem_wait_time / all_pcb_count : 0.0;
-    double avg_mem_wait_queued = (wait_admissions > 0)
-                                     ? (double)total_mem_wait_time / wait_admissions
-                                     : 0.0;
-    double avg_ext_frag = (ext_frag_samples > 0)
-                              ? (double)ext_frag_sum / ext_frag_samples
-                              : 0.0;
+    double avg_mem_wait_queued = (wait_admissions > 0) ? (double)total_mem_wait_time / wait_admissions : 0.0;
+    double avg_ext_frag = (ext_frag_samples > 0) ? (double)ext_frag_sum / ext_frag_samples : 0.0;
 
     if (bonus_mode == BONUS_COMPACT || bonus_mode == BONUS_COMPACT_FULL)
     {
@@ -807,8 +794,7 @@ void releaseHeldResource(PCB *curr)
     {
         PCB *b = blocked_queue[i];
         int br_idx = b->current_resource_idx;
-        if (br_idx < b->data.resource_count && res &&
-            strcmp(b->data.resources[br_idx].resource_id, res->id) == 0)
+        if (br_idx < b->data.resource_count && res && strcmp(b->data.resources[br_idx].resource_id, res->id) == 0)
         {
             if (best_blocked_idx == -1)
             {
@@ -864,8 +850,7 @@ void handleResources(int sim_time)
     if (curr->holds_resource)
     {
         int r_idx = curr->current_resource_idx;
-        if (r_idx < curr->data.resource_count &&
-            curr->execution_time == curr->data.resources[r_idx].release_time)
+        if (r_idx < curr->data.resource_count && curr->execution_time == curr->data.resources[r_idx].release_time)
         {
             releaseHeldResource(curr);
             curr->current_resource_idx++;
@@ -912,8 +897,7 @@ void handleResources(int sim_time)
 }
 
 // Phase 3: Process finish handling (frees memory for RR)
-void handleFinish(int sim_time, int *last_finish_time,
-                  bool *memory_freed, bool *mem_event)
+void handleFinish(int sim_time, int *last_finish_time, bool *memory_freed, bool *mem_event)
 {
     if (running_pcb == NULL || cs_remaining > 0)
     {
@@ -988,8 +972,7 @@ void scanMemoryWaitQueue(int sim_time, bool *mem_event)
 
     while (w_curr != NULL || s_curr != NULL)
     {
-        bool pick_wait = (s_curr == NULL) ||
-                         (w_curr != NULL && beforeInArrivalOrder(w_curr->pcb, s_curr->pcb));
+        bool pick_wait = (s_curr == NULL) || (w_curr != NULL && beforeInArrivalOrder(w_curr->pcb, s_curr->pcb));
 
         if (pick_wait)
         {
@@ -1009,9 +992,7 @@ void scanMemoryWaitQueue(int sim_time, bool *mem_event)
                 p->mem_entry_time = sim_time;
                 if (bonus_log_file != NULL)
                 {
-                    fprintf(bonus_log_file, "At time %d swapped in %d bytes of process %d from %d to %d\n",
-                            sim_time, p->data.memsize, p->data.id,
-                            p->mem_start, p->mem_start + p->mem_block_size - 1);
+                    fprintf(bonus_log_file, "At time %d swapped in %d bytes of process %d from %d to %d\n", sim_time, p->data.memsize, p->data.id, p->mem_start, p->mem_start + p->mem_block_size - 1);
                     fflush(bonus_log_file);
                 }
                 readyQueuePush(p);
@@ -1094,8 +1075,7 @@ static void swapOutVictim(PCB *victim, int sim_time)
 
     if (bonus_log_file != NULL)
     {
-        fprintf(bonus_log_file, "At time %d swapped out %d bytes of process %d from %d to %d\n",
-                sim_time, victim->data.memsize, victim->data.id, old_start, old_end);
+        fprintf(bonus_log_file, "At time %d swapped out %d bytes of process %d from %d to %d\n", sim_time, victim->data.memsize, victim->data.id, old_start, old_end);
         fflush(bonus_log_file);
     }
 

@@ -454,11 +454,7 @@ int contigLargestFree(void)
 
 bool contigIsAllFree(void)
 {
-    return (seg_head != NULL &&
-            seg_head->next == NULL &&
-            seg_head->is_free &&
-            seg_head->start == 0 &&
-            seg_head->size == MEMORY_SIZE);
+    return (seg_head != NULL && seg_head->next == NULL && seg_head->is_free && seg_head->start == 0 && seg_head->size == MEMORY_SIZE);
 }
 
 void contigDestroy(void)
