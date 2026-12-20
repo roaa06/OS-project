@@ -63,7 +63,14 @@ int readProcesses(const char *filename, ProcessData processes[])
             processes[count].arrival_time = arrival;
             processes[count].runtime = runtime;
             processes[count].priority = priority;
-            processes[count].memsize = (parsed == 5) ? memsize : 0;
+            if (parsed == 5)
+            {
+                processes[count].memsize = memsize;
+            }
+            else
+            {
+                processes[count].memsize = 0;
+            }
             processes[count].resource_count = 0;
             count++;
         }

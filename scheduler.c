@@ -651,9 +651,18 @@ void computePerfMetrics(int finish_time, PerfMetrics *out)
         sum_wait += turnaround_time - p->data.runtime;
     }
 
-    out->cpu_utilization = (finish_time > 0) ? (total_runtime * 100) / finish_time : 0;
-    out->avg_wta = (all_pcb_count > 0) ? sum_wta / all_pcb_count : 0.0;
-    out->avg_waiting = (all_pcb_count > 0) ? sum_wait / all_pcb_count : 0;
+    out->cpu_utilization = 0;
+    if (finish_time > 0)
+    {
+        out->cpu_utilization = (total_runtime * 100) / finish_time;
+    }
+    out->avg_wta = 0.0;
+    out->avg_waiting = 0;
+    if (all_pcb_count > 0)
+    {
+        out->avg_wta = sum_wta / all_pcb_count;
+        out->avg_waiting = sum_wait / all_pcb_count;
+    }
 
     double variance = 0.0;
     for (int i = 0; i < all_pcb_count; i++)
@@ -702,9 +711,21 @@ void generateBonusPerf(int finish_time)
     PerfMetrics m;
     computePerfMetrics(finish_time, &m);
 
-    double avg_mem_wait_all = (all_pcb_count > 0) ? (double)total_mem_wait_time / all_pcb_count : 0.0;
-    double avg_mem_wait_queued = (wait_admissions > 0) ? (double)total_mem_wait_time / wait_admissions : 0.0;
-    double avg_ext_frag = (ext_frag_samples > 0) ? (double)ext_frag_sum / ext_frag_samples : 0.0;
+    double avg_mem_wait_all = 0.0;
+    if (all_pcb_count > 0)
+    {
+        avg_mem_wait_all = (double)total_mem_wait_time / all_pcb_count;
+    }
+    double avg_mem_wait_queued = 0.0;
+    if (wait_admissions > 0)
+    {
+        avg_mem_wait_queued = (double)total_mem_wait_time / wait_admissions;
+    }
+    double avg_ext_frag = 0.0;
+    if (ext_frag_samples > 0)
+    {
+        avg_ext_frag = (double)ext_frag_sum / ext_frag_samples;
+    }
 
     if (bonus_mode == BONUS_COMPACT || bonus_mode == BONUS_COMPACT_FULL)
     {
@@ -712,7 +733,14 @@ void generateBonusPerf(int finish_time)
         bool is_full = false;
         memGetCompactionStats(&compactions, &blocks_moved, &bytes_moved, &is_full);
 
-        fprintf(pf, "Compaction mode = %s\n", is_full ? "full" : "window");
+        if (is_full)
+        {
+            fprintf(pf, "Compaction mode = full\n");
+        }
+        else
+        {
+            fprintf(pf, "Compaction mode = window\n");
+        }
         fprintf(pf, "Compactions = %d\n", compactions);
         fprintf(pf, "Blocks moved = %d\n", blocks_moved);
         fprintf(pf, "Bytes moved = %d\n", bytes_moved);

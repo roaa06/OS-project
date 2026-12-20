@@ -100,7 +100,15 @@ static void checkCompactionAndSwap(void)
     // Window (200 B) vs Full (624 B) compaction
     for (int mode = 0; mode < 2; mode++)
     {
-        int bmode = (mode == 0) ? BONUS_COMPACT : BONUS_COMPACT_FULL;
+        int bmode = BONUS_COMPACT_FULL;
+        int expected_bytes = 624;
+        int expected_blk = 3;
+        if (mode == 0)
+        {
+            bmode = BONUS_COMPACT;
+            expected_bytes = 200;
+            expected_blk = 1;
+        }
         memInit(MEM_WORST_FIT, bmode, NULL, NULL);
         PCB p1 = makePCB(1, 200), p2 = makePCB(2, 200), p3 = makePCB(3, 200);
         PCB p4 = makePCB(4, 200), p5 = makePCB(5, 224), p6 = makePCB(6, 250);
@@ -112,8 +120,8 @@ static void checkCompactionAndSwap(void)
         int comp = 0, blk = 0, bytes = 0;
         bool full = false;
         memGetCompactionStats(&comp, &blk, &bytes, &full);
-        assert(comp == 1 && bytes == (mode == 0 ? 200 : 624));
-        assert(blk == (mode == 0 ? 1 : 3) && full == (mode == 1));
+        assert(comp == 1 && bytes == expected_bytes);
+        assert(blk == expected_blk && full == (mode == 1));
         memDestroy();
     }
 

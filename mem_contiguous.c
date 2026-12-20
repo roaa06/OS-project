@@ -8,19 +8,34 @@ static int next_search_start = 0;
 
 static inline int avlHeight(const MemSegment *n)
 {
-    return (n != NULL) ? n->avl_height : 0;
+    if (n != NULL)
+    {
+        return n->avl_height;
+    }
+    return 0;
 }
 
 static inline int avlMaxSize(const MemSegment *n)
 {
-    return (n != NULL) ? n->subtree_max_size : 0;
+    if (n != NULL)
+    {
+        return n->subtree_max_size;
+    }
+    return 0;
 }
 
 static void avlUpdate(MemSegment *n)
 {
     int lh = avlHeight(n->avl_left);
     int rh = avlHeight(n->avl_right);
-    n->avl_height = (lh > rh ? lh : rh) + 1;
+    if (lh > rh)
+    {
+        n->avl_height = lh + 1;
+    }
+    else
+    {
+        n->avl_height = rh + 1;
+    }
 
     int max_sz = n->size;
     if (avlMaxSize(n->avl_left) > max_sz)
@@ -145,7 +160,11 @@ static MemSegment *avlRemoveNode(MemSegment *root, MemSegment *target)
 
     if (root->avl_left == NULL || root->avl_right == NULL)
     {
-        MemSegment *child = (root->avl_left != NULL) ? root->avl_left : root->avl_right;
+        MemSegment *child = root->avl_right;
+        if (root->avl_left != NULL)
+        {
+            child = root->avl_left;
+        }
         root->avl_left = NULL;
         root->avl_right = NULL;
         root->avl_height = 0;
@@ -243,7 +262,11 @@ static MemSegment *findWorstFit(int req_size)
     {
         curr = curr->avl_left;
     }
-    return (curr->size >= req_size) ? curr : NULL;
+    if (curr->size >= req_size)
+    {
+        return curr;
+    }
+    return NULL;
 }
 
 static MemSegment *findFirstAtOrAfter(MemSegment *node, int cursor, int req_size)
@@ -449,7 +472,11 @@ int contigTotalFree(void)
 
 int contigLargestFree(void)
 {
-    return (hole_root != NULL) ? hole_root->subtree_max_size : 0;
+    if (hole_root != NULL)
+    {
+        return hole_root->subtree_max_size;
+    }
+    return 0;
 }
 
 bool contigIsAllFree(void)

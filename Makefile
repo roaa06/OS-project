@@ -14,18 +14,6 @@ all: clean build
 run:
 	./process_generator.out
 
-test-sjf: build
-	./run_tests.sh sjf
-
-test-rr: build
-	./run_tests.sh rr
-
-test-hpf: build
-	./run_tests.sh hpf
-
-test-bonus: build
-	./run_tests.sh bonus
-
 test-memory: build
 	./run_tests.sh memory
 

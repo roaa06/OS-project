@@ -86,7 +86,11 @@ static bool compactRange(MemSegment *win_left, MemSegment *win_right, int now)
     new_hole->avl_height = 0;
     new_hole->subtree_max_size = 0;
 
-    MemSegment *left_anchor = (last_kept != NULL) ? last_kept : before_win;
+    MemSegment *left_anchor = before_win;
+    if (last_kept != NULL)
+    {
+        left_anchor = last_kept;
+    }
     new_hole->prev = left_anchor;
     new_hole->next = after_win;
 

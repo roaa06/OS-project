@@ -31,14 +31,25 @@ static int orderForSize(int size)
 
 static inline int bHeight(const BuddyNode *n)
 {
-    return (n != NULL) ? n->height : 0;
+    if (n != NULL)
+    {
+        return n->height;
+    }
+    return 0;
 }
 
 static void bUpdate(BuddyNode *n)
 {
     int lh = bHeight(n->left);
     int rh = bHeight(n->right);
-    n->height = (lh > rh ? lh : rh) + 1;
+    if (lh > rh)
+    {
+        n->height = lh + 1;
+    }
+    else
+    {
+        n->height = rh + 1;
+    }
 }
 
 static BuddyNode *bRotateRight(BuddyNode *y)
@@ -130,18 +141,30 @@ static BuddyNode *bRemoveNode(BuddyNode *root, int start, bool *removed)
     if (start < root->start)
     {
         root->left = bRemoveNode(root->left, start, removed);
-        return *removed ? bBalance(root) : root;
+        if (*removed)
+        {
+            return bBalance(root);
+        }
+        return root;
     }
     if (start > root->start)
     {
         root->right = bRemoveNode(root->right, start, removed);
-        return *removed ? bBalance(root) : root;
+        if (*removed)
+        {
+            return bBalance(root);
+        }
+        return root;
     }
 
     *removed = true;
     if (root->left == NULL || root->right == NULL)
     {
-        BuddyNode *child = (root->left != NULL) ? root->left : root->right;
+        BuddyNode *child = root->right;
+        if (root->left != NULL)
+        {
+            child = root->left;
+        }
         free(root);
         return child;
     }
