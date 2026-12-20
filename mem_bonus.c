@@ -1,4 +1,5 @@
 #include "memory.h"
+#include <limits.h>
 
 #define SWAP_MIN_STAY 5
 
@@ -47,6 +48,7 @@ static bool compactRange(MemSegment *win_left, MemSegment *win_right, int now)
         MemSegment *next = curr->next;
         if (curr->is_free)
         {
+            contigRemoveHole(curr);
             if (curr->prev != NULL)
             {
                 curr->prev->next = curr->next;
@@ -82,6 +84,10 @@ static bool compactRange(MemSegment *win_left, MemSegment *win_right, int now)
     new_hole->is_free = true;
     new_hole->pid = -1;
     new_hole->owner = NULL;
+    new_hole->avl_left = NULL;
+    new_hole->avl_right = NULL;
+    new_hole->avl_height = 0;
+    new_hole->subtree_max_size = 0;
 
     MemSegment *left_anchor = (last_kept != NULL) ? last_kept : before_win;
     new_hole->prev = left_anchor;
@@ -100,6 +106,7 @@ static bool compactRange(MemSegment *win_left, MemSegment *win_right, int now)
         after_win->prev = new_hole;
     }
 
+    contigInsertHole(new_hole);
     contigMergeHole(new_hole);
 
     if (moved_any)
@@ -130,7 +137,7 @@ static bool compactWindow(int req_size, int now)
     MemSegment *right = left;
     MemSegment *best_left = NULL;
     MemSegment *best_right = NULL;
-    int best_used = MEMORY_SIZE + 1;
+    int best_used = INT_MAX;
     int free_in_win = 0;
     int used_in_win = 0;
 
@@ -254,7 +261,7 @@ static bool canSwapOut(PCB *cand, int now)
 int bonusPickSwapVictims(int policy, int req_size, PCB *candidates[], int count, int now, PCB *chosen[])
 {
     PCB *best = NULL;
-    int best_size = MEMORY_SIZE + 1;
+    int best_size = INT_MAX;
 
     for (int i = 0; i < count; i++)
     {
@@ -274,7 +281,7 @@ int bonusPickSwapVictims(int policy, int req_size, PCB *candidates[], int count,
         return 1;
     }
 
-    int best_pair_size = MEMORY_SIZE + 1;
+    int best_pair_size = INT_MAX;
     PCB *best_a = NULL;
     PCB *best_b = NULL;
     for (int i = 0; i < count; i++)

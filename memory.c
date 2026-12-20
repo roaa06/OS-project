@@ -58,7 +58,7 @@ void memInit(int policy, int bonus_mode, FILE *memory_log, FILE *bonus_log)
     }
     else
     {
-        contigInit();
+        contigInit(policy);
     }
 
     if (bonus_mode == BONUS_COMPACT || bonus_mode == BONUS_COMPACT_FULL)

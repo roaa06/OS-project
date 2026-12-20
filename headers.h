@@ -111,6 +111,7 @@ typedef struct
     int mem_block_size;
     int mem_entry_time;
     bool swapped_out;
+    void *mem_seg;
 } PCB;
 
 static int *shmaddr = NULL;

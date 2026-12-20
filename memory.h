@@ -3,7 +3,7 @@
 
 #include "headers.h"
 
-// Address-ordered memory segment node for Worst/Next/Best Fit and Compaction
+// Address-ordered memory segment node (DLL + intrusive AVL node for free holes)
 typedef struct MemSegment
 {
     int start;
@@ -13,6 +13,10 @@ typedef struct MemSegment
     PCB *owner;
     struct MemSegment *prev;
     struct MemSegment *next;
+    struct MemSegment *avl_left;
+    struct MemSegment *avl_right;
+    int avl_height;
+    int subtree_max_size;
 } MemSegment;
 
 // Core memory manager interface (used by scheduler.c)
@@ -33,7 +37,7 @@ int memPickSwapVictims(int req_size, PCB *candidates[], int count, int now, PCB 
 void memDestroy(void);
 
 // Contiguous policies (mem_contiguous.c)
-void contigInit(void);
+void contigInit(int policy);
 bool contigAllocate(int policy, PCB *p);
 void contigFree(PCB *p);
 int contigTotalFree(void);
@@ -42,6 +46,8 @@ bool contigIsAllFree(void);
 void contigDestroy(void);
 MemSegment *contigGetHead(void);
 void contigSetHead(MemSegment *new_head);
+void contigInsertHole(MemSegment *hole);
+void contigRemoveHole(MemSegment *hole);
 MemSegment *contigMergeHole(MemSegment *hole);
 
 // Buddy system (mem_buddy.c)

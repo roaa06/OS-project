@@ -175,6 +175,7 @@ PCB *createPCB(const ProcessData *data)
     p->mem_block_size = 0;
     p->mem_entry_time = -1;
     p->swapped_out = false;
+    p->mem_seg = NULL;
     return p;
 }
 

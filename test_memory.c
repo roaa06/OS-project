@@ -131,11 +131,74 @@ static void checkCompactionAndSwap(void)
     printf("[PASS] Compaction (window 200 B vs full 624 B) & swapping guard\n");
 }
 
+static void checkStressAVLAndBuddy(void)
+{
+    int policies[3] = { MEM_BEST_FIT, MEM_WORST_FIT, MEM_NEXT_FIT };
+    for (int p_idx = 0; p_idx < 3; p_idx++)
+    {
+        memInit(policies[p_idx], BONUS_NONE, NULL, NULL);
+        PCB blocks[128];
+        for (int i = 0; i < 128; i++)
+        {
+            blocks[i] = makePCB(i + 1, 8);
+            assert(memAllocate(&blocks[i], 1));
+        }
+        assert(memTotalFree() == 0 && memLargestFree() == 0);
+
+        // Free all odd blocks to build a 64-hole AVL tree
+        for (int i = 1; i < 128; i += 2)
+        {
+            memFree(&blocks[i], 2);
+        }
+        assert(memTotalFree() == 512 && memLargestFree() == 8);
+
+        // Allocate 16 more 8-byte blocks under the active policy
+        PCB extra[16];
+        for (int i = 0; i < 16; i++)
+        {
+            extra[i] = makePCB(200 + i, 8);
+            assert(memAllocate(&extra[i], 3));
+        }
+        assert(memTotalFree() == 384 && memLargestFree() == 8);
+
+        // Free all remaining blocks
+        for (int i = 0; i < 128; i += 2)
+        {
+            memFree(&blocks[i], 4);
+        }
+        for (int i = 0; i < 16; i++)
+        {
+            memFree(&extra[i], 4);
+        }
+        assert(memIsAllFree() && memTotalFree() == MEMORY_SIZE && memLargestFree() == MEMORY_SIZE);
+        memDestroy();
+    }
+
+    // Buddy AVL + bitmask stress with scrambled free order
+    memInit(MEM_BUDDY, BONUS_NONE, NULL, NULL);
+    PCB bblocks[128];
+    for (int i = 0; i < 128; i++)
+    {
+        bblocks[i] = makePCB(i + 1, 8);
+        assert(memAllocate(&bblocks[i], 1));
+    }
+    for (int i = 0; i < 128; i++)
+    {
+        int idx = (i * 37) % 128;
+        memFree(&bblocks[idx], 2);
+    }
+    assert(memIsAllFree() && memTotalFree() == MEMORY_SIZE && memLargestFree() == MEMORY_SIZE);
+    memDestroy();
+
+    printf("[PASS] AVL & Buddy 128-block rotation/coalescing stress checks\n");
+}
+
 int main(void)
 {
     checkContigHolesAndTies();
     checkBuddyRules();
     checkCompactionAndSwap();
+    checkStressAVLAndBuddy();
     printf("ALL STANDALONE test_memory CHECKS PASSED!\n");
     return 0;
 }
